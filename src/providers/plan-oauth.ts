@@ -95,27 +95,47 @@ export async function revokePlan(prior: Credentials) {
   return false;
 }
 
-export async function signInPlan(hostId: string, display: (url: string) => void, prior?: { client: string; subject: string; idToken?: string }) {
+export async function signInPlan(
+  hostId: string, display: (url: string) => void | Promise<void>,
+  prior?: { client: string; subject: string; idToken?: string },
+  options: { localEntry?: boolean; signal?: AbortSignal } = {},
+) {
+  options.signal?.throwIfAborted();
   const state = randomBytes(32).toString('base64url');
   const nonce = randomBytes(32).toString('base64url');
   const verifier = randomBytes(48).toString('base64url');
   let finish: (value: URL) => void;
   let fail: (error: Error) => void;
   let handled = false;
+  const entryPath = options.localEntry ? '/auth/start/' + randomBytes(32).toString('base64url') : undefined;
+  let authorizationUrl: string | undefined;
+  const secureHeaders = { 'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff' };
   const result = new Promise<URL>((resolve, reject) => { finish = resolve; fail = reject; });
   void result.catch(() => {});
   const server = createServer((request, response) => {
-    const uri = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const address = server.address();
+    if (!address || typeof address === 'string' || request.headers.host !== '127.0.0.1:' + address.port ||
+        !request.url?.startsWith('/') || request.url.startsWith('//')) {
+      response.writeHead(400,secureHeaders).end('Invalid loopback request');
+      return;
+    }
+    const uri = new URL('http://127.0.0.1' + request.url);
+    if (request.method === 'GET' && uri.pathname === entryPath && !uri.search) {
+      if (!authorizationUrl || handled) { response.writeHead(410,secureHeaders).end('Sign-in link expired'); return; }
+      response.writeHead(303,{...secureHeaders,Location:authorizationUrl}).end();
+      authorizationUrl = undefined;
+      return;
+    }
     const supplied = Buffer.from(uri.searchParams.get('state') ?? '');
     const expected = Buffer.from(state);
     if (request.method !== 'GET' || uri.pathname !== callback || handled ||
         supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-      response.writeHead(400).end('Invalid callback');
+      response.writeHead(400,secureHeaders).end('Invalid callback');
       return;
     }
     handled = true;
     response.writeHead(200, {
-      'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+      'Content-Type': 'text/plain; charset=utf-8', ...secureHeaders,
     }).end('Return to BASTION AI to see the connection status.');
     finish(uri);
   });
@@ -124,7 +144,10 @@ export async function signInPlan(hostId: string, display: (url: string) => void,
     server.listen(0, '127.0.0.1', resolve);
   });
   const timeout = setTimeout(() => fail(new OAuthError('callback_timeout')), 180000);
+  const abort = () => fail(new OAuthError('authorization_cancelled'));
+  options.signal?.addEventListener('abort',abort,{once:true});
   try {
+    options.signal?.throwIfAborted();
     const address = server.address();
     if (!address || typeof address === 'string') throw new OAuthError('callback_unavailable');
     const redirect = 'http://127.0.0.1:' + address.port + callback;
@@ -138,8 +161,11 @@ export async function signInPlan(hostId: string, display: (url: string) => void,
     }).toString();
     if (!prior) url.searchParams.set('agent_name_hint', 'BASTION AI');
     if (prior?.idToken) url.searchParams.set('id_token_hint', prior.idToken);
-    display(url.href);
-    const params = (await result).searchParams;
+    if (entryPath) authorizationUrl = url.href;
+    const displayed = entryPath ? 'http://127.0.0.1:' + address.port + entryPath : url.href;
+    const [returned] = await Promise.all([result,Promise.resolve().then(() => display(displayed))]);
+    options.signal?.throwIfAborted();
+    const params = returned.searchParams;
     if (params.has('error')) throw new OAuthError('authorization_denied');
     const issued = params.get('client_id');
     const client = prior?.client ?? issued;
@@ -157,9 +183,11 @@ export async function signInPlan(hostId: string, display: (url: string) => void,
     if (!payload.sub || payload.nonce !== nonce || (prior && payload.sub !== prior.subject)) {
       throw new OAuthError('identity_mismatch');
     }
+    options.signal?.throwIfAborted();
     return assemble(client, payload.sub, tokens.id_token, tokens);
   } finally {
     clearTimeout(timeout);
+    options.signal?.removeEventListener('abort',abort);
     server.close();
     server.closeAllConnections();
   }

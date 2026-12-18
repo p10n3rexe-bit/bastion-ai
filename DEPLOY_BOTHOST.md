@@ -14,6 +14,7 @@ Bothost публикует для Pro 4 vCPU, 2 ГБ RAM и 15 ГБ SSD. Док�
 | --- | --- |
 | DATABASE_PATH | /app/data/bot.sqlite |
 | PLAN_USAGE_ENABLED | false для общей установки |
+| PLAN_LOCAL_SIGNIN_ENABLED | false. Локальный вход выполняется на компьютере владельца |
 | AI_MAX_CONCURRENT_TASKS | 5 по умолчанию, диапазон 1–5 |
 | MAX_CONCURRENT_RENDERS | 1 |
 | CHROMIUM_PATH | /usr/bin/chromium-headless-shell, задан в образе |

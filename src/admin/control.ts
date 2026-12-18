@@ -6,7 +6,7 @@ import { escapeHtml } from '../services/rendering/render.js';
 import { names, supply, validateTemplate, type Prompts } from '../services/prompts/prompts.js';
 import { snapshot } from '../database/backup.js';
 import { downloadFile } from '../services/documents/input.js';
-import { OAuthError } from '../providers/plan-oauth.js';
+import { OAuthError, signInPlan } from '../providers/plan-oauth.js';
 import { ProviderError } from '../providers/providers.js';
 import { modules as moduleNames, normalize, type Module, type ModuleManager } from '../modules/store.js';
 import { rpActions, safeRpTemplate } from '../modules/rp.js';
@@ -47,6 +47,7 @@ export function installAdmin(app: Dependencies) {
   let broadcasting = false;
   const shutdown = new AbortController();
   let delivery: Promise<void> | undefined;
+  let signIn: Promise<void> | undefined;
   let cpu = process.cpuUsage(), sampledAt = process.hrtime.bigint();
   function queueStatus() {
     const metrics = inference.metrics();
@@ -186,17 +187,50 @@ export function installAdmin(app: Dependencies) {
     return view(ctx,name,clean(current.slice(0,2200)) || 'Отключён',k);
   }
   async function connections(ctx: Context, u: User) {
+    if (!root(u.id)) return;
     const k = keys();
-    button(k,'Проверить каталог','adm:probe','connect');
-    let body = 'Провайдер <b>' + clean(provider.name) + '</b>';
-    if (accounts) {
-      body += '\nЛичная установка Plan Usage. Для нового OAuth и повторной авторизации используйте CLI на своём компьютере.';
-      for (const item of accounts.list(u.id).slice(0,14)) {
-        const id = String(item.id);
-        button(k.row(),id.slice(0,8) + ' · ' + item.state + (item.active ? ' · активен' : ''),'adm:acct:' + id,'connect');
-      }
-    } else body += '\nPlan Usage доступен в личной установке. Оплачиваемый API включается через параметры запуска.';
+    if (!accounts) return view(ctx,'Подключения',
+      'ChatGPT отключён в этой установке. Публичный вход пока недоступен. Для личной установки используйте инструкцию OPENAI_AUTH.md.',k);
+    const entries = accounts.list(u.id);
+    let body = entries.some(item => item.active) ? 'ChatGPT Plan Usage · личная установка' : 'ChatGPT ещё не подключён.';
+    if (config.PLAN_LOCAL_SIGNIN_ENABLED) button(k,'Войти через OpenAI','adm:plansignin','connect');
+    else body += '\nДля первого входа на своём компьютере выполните <code>npm run plan -- signin</code>.';
+    if (entries.some(item => item.active)) button(k.row(),'Проверить каталог','adm:probe','connect');
+    for (const item of entries.slice(0,14)) {
+      const id = String(item.id);
+      button(k.row(),id.slice(0,8) + ' · ' + item.state + (item.active ? ' · активен' : ''),'adm:acct:' + id,'connect');
+    }
     return view(ctx,'Подключения',body,k);
+  }
+
+  async function beginPlanSignIn(ctx: Context, u: User) {
+    if (!root(u.id) || ctx.chat?.type !== 'private' || ctx.chat.id !== config.ownerId ||
+        !accounts || provider.name !== 'chatgpt-plan' || !config.PLAN_LOCAL_SIGNIN_ENABLED || shutdown.signal.aborted) return;
+    if (signIn) { await ctx.reply('Вход уже начат. Ссылка действует три минуты.'); return; }
+    const controller = accounts;
+    signIn = (async () => {
+      try {
+        const credentials = await signInPlan(controller.hostId(),async url => {
+          await ctx.reply('Скопируйте адрес и откройте его в браузере на компьютере, где запущен Flash AI. Ссылка действует три минуты.\n\n<code>' +
+            clean(url) + '</code>',{parse_mode:'HTML',link_preview_options:{is_disabled:true}});
+        },undefined,{localEntry:true,signal:shutdown.signal});
+        shutdown.signal.throwIfAborted();
+        const account = controller.save(u.id,credentials);
+        inference.cancelOwner(u.id);
+        controller.select(u.id,account);
+        audit(u.id,'chatgpt_oauth_connected');
+        await ctx.reply(app.modelRules.length
+          ? 'ChatGPT подключён. Проверьте каталог в разделе «Подключения».'
+          : 'ChatGPT подключён. Добавьте разрешённые модели в MODEL_ALLOWLIST_JSON. Их ID показывает локальная команда npm run plan -- catalog.');
+      } catch (error) {
+        if (shutdown.signal.aborted) return;
+        const code = error instanceof OAuthError ? error.code : 'authorization_failed';
+        log.warn({code},'Local ChatGPT authorization failed');
+        await ctx.reply(code === 'callback_timeout'
+          ? 'Ссылка входа истекла. Начните вход заново.'
+          : 'OpenAI не завершил вход (' + code + ').').catch(() => {});
+      } finally { signIn = undefined; }
+    })();
   }
   async function confirmBroadcast(ctx: Context, u: User, state: State) {
     if (shutdown.signal.aborted || !root(u.id) || broadcasting || !state.text || !state.resource) return;
@@ -432,11 +466,13 @@ export function installAdmin(app: Dependencies) {
         mark(u.id,'set',arg);
         return view(ctx,options[arg],clean(get(arg) ?? 'Пришлите значение.'));
       case 'connections': return connections(ctx,u);
+      case 'plansignin': return beginPlanSignIn(ctx,u);
       case 'probe':
+        if (!accounts?.active(u.id)) return connections(ctx,u);
         try {
           inference.assertProviderReady();
           const models = await provider.catalog(u.id,accounts?.active(u.id));
-          return view(ctx,'Каталог доступен',models.slice(0,18).map(model => clean(model.label.slice(0,100) + ' · ' + model.id.slice(0,100))).join('\n'));
+          return view(ctx,'Каталог доступен',models.slice(0,18).map(model => clean(model.label.slice(0,100) + ' · ' + model.id.slice(0,100))).join('\n') || 'Нет разрешённых моделей. Проверьте MODEL_ALLOWLIST_JSON.');
         } catch (error) {
           inference.noteProviderError(error);
           const code = error instanceof OAuthError || error instanceof ProviderError ? error.code : 'catalog_unavailable';
@@ -647,6 +683,6 @@ export function installAdmin(app: Dependencies) {
   }
   return { open, owner, callback, input, stop: async () => {
     shutdown.abort();
-    await delivery;
+    await Promise.allSettled([delivery,signIn]);
   } };
 }

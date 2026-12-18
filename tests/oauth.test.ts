@@ -6,7 +6,7 @@ import { signInPlan } from '../src/providers/plan-oauth.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('registers through PKCE and validates the signed identity and granted plan scopes', async () => {
+it.each([false,true])('registers through PKCE and verifies plan scopes (local launcher: %s)', async localEntry => {
   const keys = await generateKeyPair('RS256');
   const issuer = 'https://auth.openai.com';
   let authorization: URL;
@@ -36,11 +36,25 @@ it('registers through PKCE and validates the signed identity and granted plan sc
     throw new Error('Unplanned external request');
   });
   vi.stubGlobal('fetch',api);
-  const call = (url: URL) => new Promise<number>((resolve,reject) => {
-    get(url,res => { res.resume(); resolve(res.statusCode ?? 0); }).on('error',reject);
+  const call = (url: URL) => new Promise<{status:number; location?:string; cache?:string}>((resolve,reject) => {
+    get(url,res => {
+      res.resume();
+      resolve({status:res.statusCode ?? 0,location:res.headers.location,cache:res.headers['cache-control']});
+    }).on('error',reject);
   });
-  const auth = await signInPlan('urn:uuid:test-host', raw => {
-    authorization = new URL(raw);
+  const auth = await signInPlan('urn:uuid:test-host', async raw => {
+    const target = new URL(raw);
+    if (localEntry) {
+      expect(target.hostname).toBe('127.0.0.1');
+      expect(target.pathname).toMatch(/^\/auth\/start\/[A-Za-z0-9_-]{43}$/);
+      expect(target.search).toBe('');
+      expect((await call(new URL('/auth/start/wrong',target))).status).toBe(400);
+      const launched = await call(target);
+      expect(launched.status).toBe(303);
+      expect(launched.cache).toBe('no-store');
+      authorization = new URL(launched.location!);
+      expect((await call(target)).status).toBe(410);
+    } else authorization = target;
     expect(authorization.origin).toBe(issuer);
     expect(authorization.searchParams.get('client_id')).toBe('dynamic_agent_client');
     expect(authorization.searchParams.get('agent_name_hint')).toBe('BASTION AI');
@@ -48,13 +62,11 @@ it('registers through PKCE and validates the signed identity and granted plan sc
     const callback = new URL(authorization.searchParams.get('redirect_uri')!);
     expect(callback.hostname).toBe('127.0.0.1');
     callback.search = new URLSearchParams({state:'invalid',code:'example',client_id:client}).toString();
-    void call(callback).then(async denied => {
-      expect(denied).toBe(400);
-      expect(api).not.toHaveBeenCalled();
-      callback.searchParams.set('state',authorization.searchParams.get('state')!);
-      expect(await call(callback)).toBe(200);
-    });
-  });
+    expect((await call(callback)).status).toBe(400);
+    expect(api).not.toHaveBeenCalled();
+    callback.searchParams.set('state',authorization.searchParams.get('state')!);
+    expect((await call(callback)).status).toBe(200);
+  },undefined,{localEntry});
   expect(auth.subject).toBe('test-subject');
   expect(auth.client).toBe(client);
   expect(auth.scopes).toContain('chatgpt.tokens.use.direct');

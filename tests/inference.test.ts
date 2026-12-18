@@ -9,7 +9,9 @@ import { expect, it, vi } from 'vitest';
 import { installBot } from '../src/bot/bot.js';
 import { configuration } from '../src/config/env.js';
 import { openStore } from '../src/database/store.js';
-import { MockProvider, ProviderError, type Request } from '../src/providers/providers.js';
+import { ChatGPTPlanProvider, DisabledProvider, MockProvider, ProviderError, type AIProvider, type Request } from '../src/providers/providers.js';
+import { Accounts } from '../src/admin/accounts.js';
+import { Vault } from '../src/security/vault.js';
 import { modelAllowlist, RestrictedProvider } from '../src/security/model-allowlist.js';
 import { InferenceQueue } from '../src/services/queue/inference.js';
 import { WorkQueue } from '../src/services/queue/queue.js';
@@ -23,7 +25,7 @@ const identity: UserFromGetMe = {
 const note = (id: number) => '[private-memory-' + id + ']';
 const question = (id: number) => '[private-question-' + id + ']';
 
-function harness(limit = 5, upstream: MockProvider = new MockProvider(), path = ':memory:') {
+function harness(limit = 5, upstream: AIProvider = new MockProvider(), path = ':memory:', localSignIn = false) {
   const bot = new Bot('9999:local',{botInfo:identity});
   const db = openStore(path);
   const work = new WorkQueue(limit,Infinity);
@@ -38,8 +40,13 @@ function harness(limit = 5, upstream: MockProvider = new MockProvider(), path = 
     return {ok:true,result:true} as never;
   });
   const modelRules = modelAllowlist('[]','mock');
+  const key = Buffer.alloc(32,7).toString('base64');
+  const accounts = localSignIn ? new Accounts(db,new Vault(key)) : undefined;
+  const config = configuration({OWNER_TELEGRAM_ID:'1',...(localSignIn && {
+    PLAN_USAGE_ENABLED:'true',PLAN_LOCAL_SIGNIN_ENABLED:'true',ENCRYPTION_KEY:key,
+  })});
   const stop = installBot({
-    config:configuration({OWNER_TELEGRAM_ID:'1'}),bot,db,provider:new RestrictedProvider(upstream,modelRules),modelRules,
+    config,accounts,bot,db,provider:new RestrictedProvider(upstream,modelRules),modelRules,
     rendering:new Renderer(),requests:work,renders:new WorkQueue(1),log:pino({level:'silent'}),
   });
   stop.resumeRequests();
@@ -387,4 +394,39 @@ it('queues distinct requests from the same user without letting them occupy two 
     expect(started.at(-1)).toEqual({owner:1,question:'second 1'});
     expect(started).toHaveLength(3);
   } finally { release(); await h.close(); }
+});
+
+it('shows accurate disabled authentication state and rejects forged login callbacks',async () => {
+  const h = harness(5,new DisabledProvider());
+  try {
+    h.record(1);
+    await h.callback(1,'adm:connections');
+    expect(h.out.at(-1)?.text).toContain('ChatGPT отключён в этой установке');
+    expect(h.out.at(-1)?.data).not.toContain('adm:probe');
+    expect(h.out.at(-1)?.text).not.toContain('Оплачиваемый API');
+    const start = h.out.length;
+    await h.callback(1,'adm:plansignin');
+    expect(h.out).toHaveLength(start);
+  } finally { await h.close(); }
+});
+
+it('offers a local launch link only to OWNER and keeps one authorization session',async () => {
+  const upstream = new ChatGPTPlanProvider({access:async () => { throw new Error('test network call'); }},1);
+  const h = harness(5,upstream,':memory:',true);
+  try {
+    h.record(1);
+    h.record(2);
+    h.db.prepare("UPDATE users SET role='admin' WHERE id=2").run();
+    await h.callback(2,'adm:plansignin');
+    await h.callback(1,'adm:plansignin',-10);
+    await h.groups();
+    expect(h.out).toHaveLength(0);
+    await h.callback(1,'adm:connections');
+    expect(h.out.at(-1)?.data).toContain('adm:plansignin');
+    await h.callback(1,'adm:plansignin');
+    await vi.waitFor(() => expect(h.out.at(-1)?.text).toMatch(/http:\/\/127\.0\.0\.1:\d+\/auth\/start\/[A-Za-z0-9_-]{43}/));
+    expect(h.out.at(-1)?.text).not.toContain('auth.openai.com');
+    await h.callback(1,'adm:plansignin');
+    expect(h.out.at(-1)?.text).toContain('Вход уже начат');
+  } finally { await h.close(); }
 });
