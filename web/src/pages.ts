@@ -72,7 +72,7 @@ function sectionHead(view:View,label:Pair,title:Pair,desc:Pair) {
 function demo(view:View) {
   return `<div class="demo-frame"><div class="demo-label"><span>${telegram} Telegram</span><span class="demo-example">${t(view,'ПРИМЕР ДИАЛОГА','SAMPLE CHAT')}</span></div>
     <div class="demo-chat" aria-label="${t(view,'Пример учебного диалога Sebastian','Example study chat with Sebastian')}">
-      <div class="chat-head">${mark(view,39)}<div><strong>Sebastian</strong><small>${t(view,'Учебный помощник','Study assistant')}</small></div><div class="chat-dots" aria-hidden="true">···</div></div>
+      <div class="chat-head">${mark(view,39)}<div><strong>Flash AI</strong><small>${t(view,'Учебный помощник Sebastian','Study assistant Sebastian')}</small></div><div class="chat-dots" aria-hidden="true">···</div></div>
       <div class="chat-content"><div class="chat-user">${t(view,'Реши уравнение x² − 5x + 6 = 0','Solve x² − 5x + 6 = 0')}</div>
       <div class="chat-answer"><strong>${t(view,'Разложим на множители.','Let’s factor the expression.')}</strong><p>${t(view,'Ищем два числа с суммой 5 и произведением 6. Это 2 и 3.','Find two numbers with a sum of 5 and a product of 6: 2 and 3.')}</p><div class="equation">(x − 2)(x − 3) = 0</div><p class="chat-result">${t(view,'Ответ:','Answer:')} <b>x = 2, x = 3</b></p></div></div>
       <div class="chat-bottom">${icon('learning')} <span>${t(view,'8 класс','Grade 8')}</span><span class="small-dot"></span><span>${t(view,'Алгебра','Algebra')}</span></div>
@@ -124,7 +124,7 @@ function contact(view:View) {
 function serviceStatus(view:View) {
   const rows = [
     {name:'BASTION WEB',state:t(view,'Сайт отвечает','Website responding'),note:t(view,'Состояние определяется по текущему ответу страницы.','This status reflects the current page response.'),live:true},
-    {name:'Sebastian / Telegram',state:t(view,'Нет мониторинга','Not monitored'),note:t(view,'Веб-сайт не проверяет работу бота или доступность модели.','The website does not probe the bot or model availability.'),live:false},
+    {name:'Flash AI / Telegram',state:t(view,'Нет мониторинга','Not monitored'),note:t(view,'Веб-сайт не проверяет работу бота или доступность модели.','The website does not probe the bot or model availability.'),live:false},
     {name:'OpenAI Sign in & Plan Usage',state:t(view,'Отключено','Disabled'),note:t(view,'Публичная интеграция ожидает подтверждённого доступа.','The public integration awaits confirmed access.'),live:false},
   ];
   return `<ul class="status-list">${rows.map(row => `<li class="card"><div><h2>${row.name}</h2><p>${row.note}</p></div><span class="status-badge${row.live ? ' status-live' : ''}"><i></i>${row.state}</span></li>`).join('')}</ul>`;

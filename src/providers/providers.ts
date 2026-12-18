@@ -50,8 +50,14 @@ async function* events(response: Response): AsyncGenerator<string> {
 }
 
 const openAIBase = 'https://api.openai.com/v1';
-class ResponsesProvider implements AIProvider {
-  constructor(readonly name: string, private readonly bearer: (owner: number, account?: string) => Promise<string>) {}
+export class ChatGPTPlanProvider implements AIProvider {
+  readonly name = 'chatgpt-plan';
+  constructor(private readonly accounts: Pick<Accounts, 'access'>, private readonly ownerId: number) {}
+
+  private async bearer(owner: number, account?: string) {
+    if (owner !== this.ownerId || !account) throw new ProviderError('plan_owner_required');
+    return this.accounts.access(owner, account);
+  }
 
   async catalog(owner: number, account?: string) {
     const token = await this.bearer(owner, account);
@@ -59,12 +65,9 @@ class ResponsesProvider implements AIProvider {
       headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(15000), redirect: 'error',
     }));
     const data: unknown = await response.json();
-    if (this.name === 'chatgpt-plan') {
-      return z.object({ models: z.array(z.object({ slug: z.string(), display_name: z.string(), visibility: z.string() })) })
-        .parse(data).models.filter(model => model.visibility === 'list')
-        .map(model => ({ id: model.slug, label: model.display_name }));
-    }
-    return modelIds(data);
+    return z.object({ models: z.array(z.object({ slug: z.string(), display_name: z.string(), visibility: z.string() })) })
+      .parse(data).models.filter(model => model.visibility === 'list')
+      .map(model => ({ id: model.slug, label: model.display_name }));
   }
 
   async *stream(request: Request) {
@@ -109,86 +112,10 @@ class ResponsesProvider implements AIProvider {
   }
 }
 
-export class ChatGPTPlanProvider extends ResponsesProvider {
-  constructor(accounts: Accounts, privateOwner: number) {
-    super('chatgpt-plan', async (owner, account) => {
-      if (owner !== privateOwner || !account) throw new ProviderError('plan_owner_required');
-      return accounts.access(owner, account);
-    });
-  }
-}
-
-export class OpenAIAPIProvider extends ResponsesProvider {
-  constructor(key: string) {
-    if (!key) throw new Error('OPENAI_API_KEY is required for the paid provider');
-    super('openai', async () => key);
-  }
-}
-function modelIds(data: unknown) {
-  return z.object({ data: z.array(z.object({ id: z.string() })) }).parse(data).data
-    .map(model => ({ id: model.id, label: model.id }));
-}
-
-export class CompatibleProvider implements AIProvider {
-  readonly name = 'compatible';
-  private readonly endpoint: string;
-  constructor(base: string, private readonly key: string) {
-    const url = new URL(base);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      throw new Error('Invalid COMPATIBLE_BASE_URL');
-    }
-    if (url.protocol === 'http:' && key && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-      throw new Error('Use HTTPS for authenticated remote compatible endpoints');
-    }
-    this.endpoint = url.href.replace(/\/+$/, '');
-  }
-  private headers() {
-    return { 'Content-Type': 'application/json', ...(this.key && { Authorization: 'Bearer ' + this.key }) };
-  }
-  async catalog() {
-    const response = await checked(await fetch(this.endpoint + '/models', {
-      headers: this.headers(), signal: AbortSignal.timeout(15000), redirect: 'error',
-    }));
-    return modelIds(await response.json());
-  }
-  async *stream(request: Request) {
-    const messages: { role: string; content: unknown }[] = [
-      { role: 'system', content: request.instructions }, ...request.messages,
-    ];
-    if (request.attachment) {
-      const file = request.attachment;
-      const last = messages.at(-1);
-      if (!file.mime.startsWith('image/') || !last || last.role !== 'user') throw new ProviderError('attachment_not_enabled');
-      messages[messages.length - 1] = {
-        role: 'user',
-        content: [
-          { type: 'text', text: last.content },
-          { type: 'image_url', image_url: { url: 'data:' + file.mime + ';base64,' + file.bytes.toString('base64') } },
-        ],
-      };
-    }
-    const response = await checked(await fetch(this.endpoint + '/chat/completions', {
-      method: 'POST', headers: this.headers(), redirect: 'error', signal: request.signal,
-      body: JSON.stringify({
-        model: request.model, stream: true,
-        messages, ...(request.effort && { reasoning_effort: request.effort }),
-      }),
-    }));
-    let completed = false;
-    for await (const data of events(response)) {
-      if (data === '[DONE]') return;
-      const event = JSON.parse(data);
-      if (event.error) throw new ProviderError('response_failed');
-      const choice = event.choices?.[0];
-      if (choice?.delta?.tool_calls || choice?.delta?.function_call || ['tool_calls','function_call'].includes(choice?.finish_reason)) {
-        throw new ProviderError('tool_output_forbidden');
-      }
-      if (typeof choice?.delta?.content === 'string') yield choice.delta.content;
-      if (choice?.finish_reason === 'length') throw new ProviderError('stream_incomplete');
-      if (choice?.finish_reason === 'stop') completed = true;
-    }
-    if (!completed) throw new ProviderError('stream_incomplete');
-  }
+export class DisabledProvider implements AIProvider {
+  readonly name = 'disabled';
+  async catalog() { return []; }
+  async *stream(_request: Request): AsyncGenerator<string> { throw new ProviderError('plan_disabled'); }
 }
 
 export class MockProvider implements AIProvider {

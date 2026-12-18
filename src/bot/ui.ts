@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { InlineKeyboard, type Context } from 'grammy';
 import { escapeHtml } from '../services/rendering/render.js';
 
+export const botDisplayName = 'Flash AI';
+
 type Icon = { id: string | null; fallback: string };
 const icons: Record<string, Icon> = (() => {
   try { return JSON.parse(readFileSync('config/icons.json', 'utf8')); }

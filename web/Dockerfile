@@ -1,14 +1,9 @@
-# syntax=docker/dockerfile:1
 FROM node:22-bookworm-slim
 WORKDIR /opt/bastion
 # The website uses the Node standard library and Node 22 TypeScript stripping.
-RUN --mount=type=bind,source=web/src,target=/bundle/web/src \
-    --mount=type=bind,source=web/public,target=/bundle/web/public \
-    --mount=type=bind,source=assets/icons,target=/bundle/icons \
-    mkdir -p web assets/icons \
-    && cp -R /bundle/web/src /bundle/web/public web/ \
-    && cp /bundle/icons/*.svg assets/icons/ \
-    && chown -R node:node web assets
+COPY --chown=node:node web/src/ ./web/src/
+COPY --chown=node:node web/public/ ./web/public/
+COPY --chown=node:node assets/icons/*.svg ./assets/icons/
 USER node
 ENV NODE_ENV=production PORT=3000
 EXPOSE 3000

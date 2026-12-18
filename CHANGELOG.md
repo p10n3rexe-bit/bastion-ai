@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Реальные ответы Sebastian используют только ChatGPT Plan Usage через OAuth. Удалены провайдеры с API-ключами. Личный режим включается через PLAN_USAGE_ENABLED.
+
 ## v0.1.0-alpha
 
 Первый предварительный релиз существующего проекта BASTION AI.

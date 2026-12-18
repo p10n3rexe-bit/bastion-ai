@@ -1,8 +1,8 @@
 # BASTION AI
 
-Учебный Telegram-бот. Sebastian ведёт отдельные диалоги и составляет ответы с учётом школьного профиля. Bastion Studio создаёт PNG, PDF и редактируемый PPTX. Bastion Control управляет доступом, шаблонами, очередями и эксплуатацией.
+Flash AI — учебный Telegram-бот проекта BASTION AI. Sebastian ведёт отдельные диалоги и составляет ответы с учётом школьного профиля. Bastion Studio создаёт PNG, PDF и редактируемый PPTX. Bastion Control управляет доступом, шаблонами, очередями и эксплуатацией.
 
-Для запуска нужны Node.js 22.18+ либо 24 LTS и npm. Перенесите нужные поля из .env.example в закрытый .env, выполните npm ci, npm run build и npm start. Для Telegram требуется токен отдельного бота. MockProvider проверяет интерфейс без подключения к языковой модели. Для общей установки с собственной моделью выберите compatible и заполните серверный список моделей. Платный OpenAI API выключен по умолчанию.
+Для запуска нужны Node.js 22.18+ либо 24 LTS и npm. Перенесите нужные поля из .env.example в закрытый .env, выполните npm ci, npm run build и npm start. Для Telegram требуется токен отдельного бота. Единственное рабочее подключение к моделям — официальный ChatGPT Plan Usage через OAuth в личной установке OWNER. По умолчанию подключение выключено. MockProvider используется для локальных проверок. [Как подключить ChatGPT](OPENAI_AUTH.md)
 
 - [Развёртывание Bothost Pro](DEPLOY_BOTHOST.md) и [резервный Altare Always Free](DEPLOY_ALTARE.md)
 - [Plan Usage и провайдеры](OPENAI_AUTH.md)

@@ -7,7 +7,7 @@ import { modelAllowlist, RestrictedProvider } from './security/model-allowlist.j
 import { Access } from './security/access.js';
 import { Vault } from './security/vault.js';
 import { Accounts } from './admin/accounts.js';
-import { ChatGPTPlanProvider, CompatibleProvider, OpenAIAPIProvider, MockProvider } from './providers/providers.js';
+import { ChatGPTPlanProvider, DisabledProvider } from './providers/providers.js';
 import { Renderer } from './services/rendering/render.js';
 import { WorkQueue } from './services/queue/queue.js';
 import { operations } from './services/operations.js';
@@ -18,13 +18,12 @@ process.umask(0o077);
 if (!config.ownerId) throw new Error('Set OWNER_TELEGRAM_ID before starting Telegram polling');
 if (!config.BOT_TOKEN) throw new Error('Set BOT_TOKEN before starting Telegram polling');
 const log = pino({ level: config.LOG_LEVEL });
-const lock = config.AI_PROVIDER === 'chatgpt-plan' ? lockPlanRuntime(config.DATABASE_PATH) : undefined;
+const vault = config.PLAN_USAGE_ENABLED ? new Vault(config.ENCRYPTION_KEY) : undefined;
+const modelRules = modelAllowlist(config.MODEL_ALLOWLIST_JSON, 'chatgpt-plan');
+const lock = vault ? lockPlanRuntime(config.DATABASE_PATH) : undefined;
 const db = openStore(config.DATABASE_PATH);
-const accounts = config.AI_PROVIDER === 'chatgpt-plan' ? new Accounts(db, new Vault(config.ENCRYPTION_KEY)) : undefined;
-const upstream = config.AI_PROVIDER === 'openai' ? new OpenAIAPIProvider(config.OPENAI_API_KEY)
-  : config.AI_PROVIDER === 'compatible' ? new CompatibleProvider(config.COMPATIBLE_BASE_URL, config.COMPATIBLE_API_KEY)
-  : accounts ? new ChatGPTPlanProvider(accounts, config.PLAN_PRIVATE_OWNER_ID) : new MockProvider();
-const modelRules = modelAllowlist(config.MODEL_ALLOWLIST_JSON || config.OPENAI_MODELS_JSON, upstream.name);
+const accounts = vault ? new Accounts(db, vault) : undefined;
+const upstream = accounts ? new ChatGPTPlanProvider(accounts, config.ownerId) : new DisabledProvider();
 const access = new Access(db, config.ownerId);
 const provider = new RestrictedProvider(upstream, modelRules, (id, effort) => access.allowsEffort(id, effort));
 const rendering = new Renderer(config.CHROMIUM_PATH);

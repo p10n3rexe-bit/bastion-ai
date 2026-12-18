@@ -8,7 +8,7 @@ export function educationPrompt(ctx: Context, store: ModuleManager, input: strin
   const slash = /^\/ai(?:@([a-z0-9_]+))?(?:\s+|$)/i.exec(input);
   if (slash) return !slash[1] || slash[1].toLowerCase() === (ctx.me.username ?? '').toLowerCase()
     ? input.slice(slash[0].length).trim() : undefined;
-  const name = /^(?:бастион|себастиан|bastion|sebastian)(?:[,!:]\s*|\s+)/iu.exec(input);
+  const name = /^(?:(?:flash|фл[еэ]ш)[ \t]+ai|бастион|себастиан|bastion|sebastian)(?:[,!:]\s*|\s+)/iu.exec(input);
   if (name) return input.slice(name[0].length).trim();
   const entities = ctx.message?.entities ?? [];
   const mention = entities.find(entity => entity.type === 'mention' &&
@@ -23,8 +23,9 @@ export function educationPrompt(ctx: Context, store: ModuleManager, input: strin
 export function createEducation(store: ModuleManager,app: App,access: Access) {
   async function handle(ctx:Context,prompt:string) {
     const chat = ctx.chat!.id, owner = ctx.from!.id;
-    if (!store.enabled(chat,'education') || app.config.AI_PROVIDER === 'chatgpt-plan') return;
+    if (!store.enabled(chat,'education') || app.provider.name === 'chatgpt-plan') return;
     if (store.db.prepare('SELECT blocked FROM users WHERE id=?').get(owner)?.blocked && !access.isOwner(owner)) return;
+    if (app.provider.name === 'disabled') { await ctx.reply('Подключение ChatGPT пока недоступно.'); return; }
     if (!prompt) { await ctx.reply('Напишите учебный вопрос после /ai.'); return; }
     const match = /^(instant|medium|high|extra high)(?=\s*:)/i.exec(prompt);
     const effort: Request['effort'] = match && match[1].toLowerCase() !== 'instant'

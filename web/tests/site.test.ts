@@ -11,7 +11,7 @@ const settings = readWebConfig({
   CONTACT_EMAIL:'operator@example.test', PROJECT_OWNER_NAME:'<script>Example operator</script>',
   OPENAI_OAUTH_ENABLED:'true', OPENAI_CLIENT_ID:'test-client-id-not-public',
   OPENAI_REDIRECT_URI:'https://bastion.example/auth/openai/callback',
-  OPENAI_API_KEY:'test-private-canary', BOT_TOKEN:'test-private-token',
+  ENCRYPTION_KEY:'test-private-canary', BOT_TOKEN:'test-private-token',
 });
 const server = createWebServer(settings);
 let origin = '';
@@ -37,6 +37,7 @@ describe('BASTION WEB', () => {
         expect(content).toContain('<meta property="og:title"');
         expect(content).toContain('hreflang="x-default"');
         expect(content).toContain('https://t.me/Bastion_test_bot');
+        if (path === '/') expect(content).toContain('<strong>Flash AI</strong>');
         expect(content).not.toContain('test-private-');
         expect(content).not.toContain('test-client-id-not-public');
         expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");

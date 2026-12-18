@@ -60,6 +60,7 @@ it('registers and isolates Telegram conversations and rejects forged commands an
   try {
     for (const owner of [1,2]) {
       await message(owner,'/start');
+      expect(calls.at(-1)?.payload.text).toContain('Flash AI');
       await message(owner,'Profile ' + owner);
       await callback(owner,'regv:7');
       await message(owner,'Россия');

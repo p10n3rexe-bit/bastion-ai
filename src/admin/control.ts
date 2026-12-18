@@ -11,7 +11,7 @@ import { ProviderError } from '../providers/providers.js';
 import { modules as moduleNames, normalize, type Module, type ModuleManager } from '../modules/store.js';
 import { rpActions, safeRpTemplate } from '../modules/rp.js';
 import { isPermission, permissions, type Access, type Permission } from '../security/access.js';
-import type { UI } from '../bot/ui.js';
+import { botDisplayName, type UI } from '../bot/ui.js';
 import type { App, User } from '../bot/bot.js';
 
 type Dependencies = App & {
@@ -95,7 +95,7 @@ export function installAdmin(app: Dependencies) {
     }
     button(k.row(),'Главное меню','menu','back');
     await ui.show(ctx,ui.brand(ownerEdition ? 'BASTION CONTROL OWNER EDITION' : get('control_name') || 'Bastion Control',
-      get('brand') || 'BASTION AI'), k);
+      get('brand') || botDisplayName), k);
   }
   async function open(ctx: Context, u: User) { return panel(ctx,u,false); }
   async function owner(ctx: Context, u: User) { return panel(ctx,u,true); }

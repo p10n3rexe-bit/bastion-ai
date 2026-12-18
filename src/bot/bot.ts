@@ -4,7 +4,7 @@ import type { Logger } from 'pino';
 import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { UI } from './ui.js';
+import { botDisplayName, UI } from './ui.js';
 import { installAdmin } from '../admin/control.js';
 import type { Accounts } from '../admin/accounts.js';
 import type { configuration } from '../config/env.js';
@@ -75,7 +75,7 @@ export function installBot(app: App) {
   const back = (k: InlineKeyboard, u: User, to = 'menu') => button(k.row(), tr(u, 'Назад', 'Back'), to, 'back');
   const profileLine = (u: User) =>
     [u.name, u.grade ? tr(u, 'Класс ', 'Grade ') + u.grade : '', u.country, u.curriculum, u.language.toUpperCase()].filter(Boolean).map(escapeHtml).join(' · ');
-  const brand = () => ui.brand(get('brand') || 'BASTION AI', get('slogan') || 'Fortress of Knowledge');
+  const brand = () => ui.brand(get('brand') || botDisplayName, get('slogan') || 'Fortress of Knowledge');
 
   async function catalog(u: User) {
     const account = accounts?.active(u.id);
@@ -237,6 +237,10 @@ export function installBot(app: App) {
       await ctx.reply(tr(u,'Образовательный модуль выключен.','Education is disabled.'));
       return;
     }
+    if (provider.name === 'disabled') {
+      await ctx.reply(tr(u,'Подключение ChatGPT пока недоступно.','ChatGPT is not connected yet.'));
+      return;
+    }
     if (requests.has(u.id)) {
       await ctx.reply(tr(u,'Дождитесь текущего ответа или отмените запрос: /cancel.','Wait for the current answer or cancel it with /cancel.'));
       return;
@@ -245,7 +249,7 @@ export function installBot(app: App) {
       await ctx.reply(tr(u,'Идёт обслуживание. Попробуйте позже.','Maintenance in progress. Try again later.'));
       return;
     }
-    if (provider.name === 'chatgpt-plan' && u.id !== config.PLAN_PRIVATE_OWNER_ID) return;
+    if (provider.name === 'chatgpt-plan' && u.id !== config.ownerId) return;
     const source = sourceId ? answer(u.id, sourceId) : undefined;
     if (sourceId && !source) return;
     const message = ctx.message;
@@ -394,7 +398,7 @@ export function installBot(app: App) {
   const control = installAdmin({ ...app, ui, profiles, access, modules, user, get, setting, menu });
   bot.use(async (ctx, next) => {
     if (!ctx.from || ctx.chat?.type !== 'private') return;
-    if (provider.name === 'chatgpt-plan' && ctx.from.id !== config.PLAN_PRIVATE_OWNER_ID) {
+    if (provider.name === 'chatgpt-plan' && ctx.from.id !== config.ownerId) {
       if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: 'Частный экземпляр' });
       return;
     }

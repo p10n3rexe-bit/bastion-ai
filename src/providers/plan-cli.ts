@@ -7,13 +7,13 @@ import { ChatGPTPlanProvider } from './providers.js';
 import { credentialsSchema, OAuthError, signInPlan } from './plan-oauth.js';
 
 const config = configuration();
-if (config.AI_PROVIDER !== 'chatgpt-plan') throw new Error('Set AI_PROVIDER=chatgpt-plan for your personal runtime');
+if (!config.PLAN_USAGE_ENABLED) throw new Error('Set PLAN_USAGE_ENABLED=true for your personal runtime');
 process.umask(0o077);
+const vault = new Vault(config.ENCRYPTION_KEY);
 const lock = lockPlanRuntime(config.DATABASE_PATH);
 const db = openStore(config.DATABASE_PATH);
-const vault = new Vault(config.ENCRYPTION_KEY);
 const accounts = new Accounts(db, vault);
-const owner = config.PLAN_PRIVATE_OWNER_ID;
+const owner = config.ownerId;
 
 try {
   const [action, id, file] = process.argv.slice(2);
