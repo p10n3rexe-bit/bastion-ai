@@ -11,7 +11,7 @@ export type Request = {
 };
 export interface AIProvider {
   name: string;
-  catalog(owner: number, account?: string): Promise<Model[]>;
+  catalog(owner: number, account?: string, signal?: AbortSignal): Promise<Model[]>;
   stream(request: Request): AsyncGenerator<string>;
 }
 export class ProviderError extends Error {
@@ -59,10 +59,11 @@ export class ChatGPTPlanProvider implements AIProvider {
     return this.accounts.access(owner, account);
   }
 
-  async catalog(owner: number, account?: string) {
+  async catalog(owner: number, account?: string, signal?: AbortSignal) {
     const token = await this.bearer(owner, account);
+    const timeout = AbortSignal.timeout(15000);
     const response = await checked(await fetch(openAIBase + '/models', {
-      headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(15000), redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token }, signal: signal ? AbortSignal.any([signal,timeout]) : timeout, redirect: 'error',
     }));
     const data: unknown = await response.json();
     return z.object({ models: z.array(z.object({ slug: z.string(), display_name: z.string(), visibility: z.string() })) })

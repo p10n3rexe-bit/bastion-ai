@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import { InputFile, type Bot, type Context, type InlineKeyboard } from 'grammy';
 import type { Logger } from 'pino';
 import type { DatabaseSync } from 'node:sqlite';
-import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { botDisplayName, UI } from './ui.js';
 import { installAdmin } from '../admin/control.js';
@@ -18,6 +17,7 @@ import { Access, authorizeMode } from '../security/access.js';
 import { escapeHtml, telegramText, type Renderer } from '../services/rendering/render.js';
 import { formats, inferSubject, Prompts } from '../services/prompts/prompts.js';
 import type { WorkQueue } from '../services/queue/queue.js';
+import { InferenceQueue, type GroupTask, type PrivateTask, type Queued } from '../services/queue/inference.js';
 import { downloadFile } from '../services/documents/input.js';
 
 export type User = Record<string, unknown> & {
@@ -52,7 +52,7 @@ export function installBot(app: App) {
   const { bot, config, db, provider, rendering, requests, renders, accounts, log, modelRules } = app;
   const profiles = new Prompts(db);
   const rename = new Map<number, number>();
-  const deletion = new Map<number, { nonce: string; until: number }>();
+  const deletion = new Map<number, { nonce: string; until: number; scope: 'profile' | 'history' }>();
   const dialogDeletion = new Map<number, { id: number; nonce: string; until: number }>();
   const catalogChoices = new Map<number, { account?: string; models: Model[] }>();
   const get = (key: string) => (db.prepare('SELECT value FROM settings WHERE key=?').get(key) as { value: string } | undefined)?.value;
@@ -61,11 +61,13 @@ export function installBot(app: App) {
   const user = (id: number) => db.prepare('SELECT * FROM users WHERE id=?').get(id) as User | undefined;
   const access = new Access(db, config.ownerId);
   const modules = new ModuleManager(db);
-  const groups = installGroupModules(app, access, modules);
+  const inference = new InferenceQueue(db, requests);
+  const savedLimit = Number(get('ai_concurrency'));
+  if (Number.isInteger(savedLimit) && savedLimit >= 1 && savedLimit <= 5) requests.setLimit(savedLimit);
+  const groups = installGroupModules(app, access, modules, inference);
   const admin = (id: number) => access.isStaff(id);
   const dialog = (owner: number, id: number) => db.prepare('SELECT * FROM dialogs WHERE owner=? AND id=?').get(owner, id) as Dialog | undefined;
   const tr = (u: User, ru: string, en: string) => u.language === 'en' ? en : ru;
-  db.prepare("UPDATE jobs SET status='interrupted' WHERE status IN ('queued','running')").run();
   const limits = (key: string, fallback: number) => {
     const value = Number(get(key));
     return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
@@ -77,9 +79,10 @@ export function installBot(app: App) {
     [u.name, u.grade ? tr(u, 'Класс ', 'Grade ') + u.grade : '', u.country, u.curriculum, u.language.toUpperCase()].filter(Boolean).map(escapeHtml).join(' · ');
   const brand = () => ui.brand(get('brand') || botDisplayName, get('slogan') || 'Fortress of Knowledge');
 
-  async function catalog(u: User) {
+  async function catalog(u: User, signal?: AbortSignal) {
+    inference.assertProviderReady();
     const account = accounts?.active(u.id);
-    const allowed = await provider.catalog(u.id, account);
+    const allowed = await provider.catalog(u.id, account, signal);
     const configured = (get('allowed_models') ?? '').split(',').map(value => value.trim()).filter(Boolean);
     const results = allowed.filter(model => !configured.length || configured.includes(model.id));
     return {
@@ -149,12 +152,17 @@ export function installBot(app: App) {
     db.prepare('UPDATE users SET ' + field + '=?,stage=stage+1 WHERE id=? AND stage=?').run(value, u.id, u.stage);
     await register(ctx, user(u.id)!);
   }
-  function newDialog(u: User, title = tr(u, 'Новый диалог', 'New conversation'), model = '', account = '') {
+  function newDialog(u: User, title = tr(u, 'Новый диалог', 'New conversation'), model = '', account = '', select = true) {
     const now = Date.now();
     const master = profiles.master(u);
-    const id = Number(db.prepare(`INSERT INTO dialogs(owner,title,master,version,model,account,created,updated)
-      VALUES (?,?,?,?,?,?,?,?)`).run(u.id, title, master.text, master.version, model, account, now, now).lastInsertRowid);
-    db.prepare('UPDATE users SET active_dialog=? WHERE id=?').run(id, u.id);
+    const sequence = db.prepare(`INSERT INTO settings(key,value)
+      VALUES ('dialog_sequence',(SELECT coalesce(max(id),0)+1 FROM dialogs))
+      ON CONFLICT(key) DO UPDATE SET value=max(CAST(settings.value AS INTEGER),(SELECT coalesce(max(id),0) FROM dialogs))+1
+      RETURNING value`).get();
+    const id = Number(sequence?.value);
+    db.prepare(`INSERT INTO dialogs(id,owner,title,master,version,model,account,created,updated)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(id,u.id,title,master.text,master.version,model,account,now,now);
+    if (select) db.prepare('UPDATE users SET active_dialog=? WHERE id=?').run(id, u.id);
     return dialog(u.id, id)!;
   }
   async function history(ctx: Context, u: User, offset = 0) {
@@ -191,7 +199,8 @@ export function installBot(app: App) {
         const discovered = await catalog(u);
         catalogChoices.set(u.id, discovered);
         for (const [index, model] of discovered.models.slice(0, 30).entries()) button(keys.row(), clean(model.label), 'model:' + index, 'model');
-      } catch {
+      } catch (error) {
+        inference.noteProviderError(error);
         return ui.show(ctx, tr(u, 'Каталог моделей недоступен. Проверьте подключение.', 'Model catalog unavailable. Check your connection.'), back(keys, u));
       }
       const levels = modelRules.find(rule => rule.id === u.model)?.levels ?? [];
@@ -222,12 +231,11 @@ export function installBot(app: App) {
     return db.prepare(`SELECT m.dialog,m.content FROM messages m JOIN dialogs d ON d.id=m.dialog
       WHERE m.id=? AND d.owner=? AND m.role='assistant'`).get(id, owner) as { dialog: number; content: string } | undefined;
   }
-  async function sendRender(ctx: Context, u: User, format: Exclude<OutputFormat,'text'>, body: string, signal?: AbortSignal) {
-    await renders.run(u.id, async local => {
-      const combined = signal ? AbortSignal.any([signal, local]) : local;
-      const files = await rendering.make(format, body, combined, get('theme') === 'paper' ? 'paper' : 'silver');
+  async function sendRender(ctx: Pick<Context,'replyWithDocument'>, u: User, format: Exclude<OutputFormat,'text'>, body: string) {
+    await renders.run(u.id, async signal => {
+      const files = await rendering.make(format, body, signal, get('theme') === 'paper' ? 'paper' : 'silver');
       for (const file of files) {
-        combined.throwIfAborted();
+        signal.throwIfAborted();
         await ctx.replyWithDocument(new InputFile(file.buffer, file.name));
       }
     }, 75000);
@@ -241,10 +249,6 @@ export function installBot(app: App) {
       await ctx.reply(tr(u,'Подключение ChatGPT пока недоступно.','ChatGPT is not connected yet.'));
       return;
     }
-    if (requests.has(u.id)) {
-      await ctx.reply(tr(u,'Дождитесь текущего ответа или отмените запрос: /cancel.','Wait for the current answer or cancel it with /cancel.'));
-      return;
-    }
     if (get('maintenance') === 'true' && !admin(u.id)) {
       await ctx.reply(tr(u,'Идёт обслуживание. Попробуйте позже.','Maintenance in progress. Try again later.'));
       return;
@@ -255,147 +259,175 @@ export function installBot(app: App) {
     const message = ctx.message;
     const photo = message?.photo?.at(-1);
     const file = photo ?? message?.document;
-    const format = u.format;
     const subject = inferSubject(text || source?.content || '');
-    const now = Date.now();
     const daily = db.prepare('SELECT count(*) AS n FROM jobs WHERE owner=? AND started>=?')
-      .get(u.id, now - 86400000) as { n: number };
+      .get(u.id, Date.now() - 86400000) as { n: number };
     if (daily.n >= limits('limit:' + u.id, limits('daily_limit', 50))) return void await ctx.reply(tr(u,'Дневной лимит исчерпан.','Daily quota reached.'));
-    let job = 0;
-    const work = requests.run(u.id, async signal => {
-      const busy = ui.keyboard();
-      button(busy, tr(u,'Отменить','Cancel'), 'canceljob', 'close');
-      const service = file ? get('vision_name') : get('core_name');
-      const status = await ctx.reply((service ? service + ' · ' : '') + tr(u,'Запрос обрабатывается…','Working on your request…'), { reply_markup: busy });
-      try {
-        if (!modules.globallyEnabled('education')) throw new Error('module_disabled');
-        db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(job);
-        const live = user(u.id);
-        if (!live || live.blocked) throw new Error('access_denied');
-        const available = await catalog(live);
-        let selected = source ? dialog(u.id, source.dialog) : u.active_dialog ? dialog(u.id, u.active_dialog) : undefined;
-        if (selected?.account && selected.account !== available.account) throw new Error('account_dialog_mismatch');
-        const desired = selected?.model || live.model || get('default_model');
-        const chosen = desired ? available.models.find(model => model.id === desired) : available.models[0];
-        if (!chosen) throw new Error('model_unavailable');
-        const rules = modelRules.find(rule => rule.id === chosen.id);
-        const effort = authorizeMode(live.mode, effort => access.allowsEffort(u.id, effort));
-        if (effort && !rules?.levels?.includes(effort)) throw new Error('mode_unsupported');
-        if (effort === 'medium' && !admin(u.id)) {
-          const used = db.prepare("SELECT count(*) AS n FROM jobs WHERE owner=? AND started>=? AND status='ok_medium'")
-            .get(u.id, Date.now() - 86400000) as { n: number };
-          if (used.n >= limits('medium_limit', 10)) throw new Error('medium_limit');
-        }
-        let input = text;
-        let kind = 'text';
-        let attachment;
-        if (file) {
-          const info = await ctx.api.getFile(file.file_id);
-          if (!info.file_path || !/^[\w./-]+$/.test(info.file_path) || info.file_path.includes('..')) throw new Error('invalid_file_path');
-          const downloaded = await downloadFile(
-            'https://api.telegram.org/file/bot' + config.BOT_TOKEN + '/' + info.file_path,
-            photo ? 'photo.jpg' : message?.document?.file_name ?? '',
-            photo ? 'image/jpeg' : message?.document?.mime_type, file.file_size, signal,
-          );
-          kind = downloaded.kind;
-          attachment = downloaded.document;
-          if (attachment && !(kind === 'image' ? rules?.image : rules?.pdf)) throw new Error('attachment_not_enabled');
-          input = [text, downloaded.text].filter(Boolean).join('\n\n') || tr(u,'Разбери приложенное задание.','Explain the attached task.');
-        }
-        input = input.slice(0, 96000);
-        const title = clean(text || input, 48) || tr(u,'Учебное задание','Study task');
-        if (!selected) selected = newDialog(live, title, chosen.id, available.account);
-        const parts = ['formats/' + format, 'input/' + kind];
-        if (subject) parts.push('subjects/' + subject);
-        if (action) parts.push('actions/' + action);
-        const instructions = selected.master + '\n\n' + profiles.compose(parts, { ...live, subject: subject ?? '' });
-        const messages: Message[] = [];
-        let remaining = 36000;
-        const recent = db.prepare('SELECT role,content FROM messages WHERE dialog=? ORDER BY id DESC LIMIT 18')
-          .all(selected.id) as Message[];
-        for (const item of recent) {
-          if (remaining <= 0) break;
-          const content = item.content.slice(0, Math.min(12000, remaining));
-          messages.unshift({ ...item, content });
-          remaining -= content.length;
-        }
-        messages.push({ role: 'user', content: action && source ? action + '\n\n' + source.content : input });
-        let result = '';
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            for await (const delta of provider.stream({
-              owner: u.id, account: available.account, model: chosen.id, instructions, messages, effort, attachment, signal,
-            })) {
-              result += delta;
-              if (result.length > 20000) throw new Error('answer_too_large');
-            }
-            break;
-          } catch (error) {
-            if (attempt || result || !(error instanceof ProviderError) || ![429,502,503,504].includes(error.status) || error.retryMs > 15000) throw error;
-            await delay(Math.max(1000, error.retryMs), undefined, { signal });
-          }
-        }
-        signal.throwIfAborted();
-        let structured: unknown;
-        try { structured = JSON.parse(result.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '')); }
-        catch { structured = undefined; }
-        const parsed = validAuto.safeParse(structured);
-        // Markdown is a normal result for explicitly selected formats.
-        const content = parsed.success ? parsed.data.content : result.trim();
-        const selectedFormat: OutputFormat = format === 'auto' ? (parsed.success ? parsed.data.format : 'text') : format;
-        if (!content) throw new Error('empty_response');
-        let id = 0;
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const count = db.prepare('SELECT count(*) AS n FROM messages WHERE dialog=?').get(selected.id) as { n: number };
-          db.prepare("INSERT INTO messages(dialog,role,content) VALUES (?,'user',?)").run(selected.id, messages.at(-1)!.content);
-          id = Number(db.prepare("INSERT INTO messages(dialog,role,content) VALUES (?,'assistant',?)").run(selected.id, content).lastInsertRowid);
-          db.prepare('UPDATE dialogs SET updated=?,model=?,account=?,title=CASE WHEN ?=0 THEN ? ELSE title END WHERE owner=? AND id=?')
-            .run(Date.now(), chosen.id, available.account ?? '', count.n, title, u.id, selected.id);
-          db.prepare('UPDATE jobs SET status=?,elapsed=? WHERE id=?').run(effort === 'medium' ? 'ok_medium' : 'ok', Date.now() - now, job);
-          db.exec('COMMIT');
-        } catch (error) { db.exec('ROLLBACK'); throw error; }
-        if (selectedFormat !== 'text') {
-          try {
-            await sendRender(ctx, u, selectedFormat, content, signal);
-            await ctx.reply((get('studio_name') || 'Bastion Studio') + ' · ' + tr(u,'Документ готов.', 'Document ready.'), { reply_markup: answerKeys(u, id) });
-            return;
-          } catch {
-            if (signal.aborted) throw signal.reason;
-            await ctx.reply(tr(u,'Документ не удалось создать. Ответ сохранён в виде текста.', 'Rendering failed. The answer is available as text.'));
-          }
-        }
-        await replyText(ctx, content, answerKeys(u, id));
-      } finally { await ctx.api.deleteMessage(status.chat.id, status.message_id).catch(() => {}); }
-    });
-    job = Number(db.prepare("INSERT INTO jobs(owner,status,format,subject,started) VALUES (?,'queued',?,?,?)")
-      .run(u.id, format, subject ?? 'general', now).lastInsertRowid);
-    void work.catch(async error => {
-      db.prepare("UPDATE jobs SET status=?,elapsed=? WHERE id=? AND status IN ('queued','running')")
-        .run(error?.name === 'AbortError' ? 'cancelled' : 'failed', Date.now() - now, job);
-      const messages: Record<string,[string,string]> = {
-        queue_busy:['Очередь занята. Попробуйте через минуту.','The queue is busy. Try again shortly.'],
-        model_unavailable:['Нет доступной разрешённой модели. Откройте настройки.','No approved model is available. Open settings.'],
-        mode_unsupported:['Модель не поддерживает выбранный режим.','The model does not support this mode.'],
-        mode_forbidden:['Режим недоступен. Выберите Instant.','This mode is unavailable. Select Instant.'],
-        medium_limit:['Дневной лимит Medium исчерпан.','Daily Medium quota reached.'],
-        account_dialog_mismatch:['Диалог связан с другим аккаунтом. Выберите его или начните новый диалог.','This conversation uses another account. Select it or start a new conversation.'],
-        attachment_not_enabled:['Модель не принимает этот тип вложения.','The model does not accept this attachment type.'],
-        unsupported_file:['Формат файла или его размер не поддерживается.','Unsupported file type or size.'],
-        sign_in_required:['Требуется подключение аккаунта.','Connect your account first.'],
-        cancelled:['Запрос отменён.','Request cancelled.'],
-      };
-      const failure = error instanceof OAuthError || error instanceof ProviderError ? error.code
-        : error?.name === 'AbortError' ? 'cancelled'
-        : error instanceof Error && Object.hasOwn(messages,error.message) ? error.message : 'request_failed';
-      log.warn({ code:failure }, 'Bastion request failed');
-      const [ru,en] = messages[failure] ?? ['Запрос не выполнен. Попробуйте позже.','Request failed. Try again later.'];
-      await ctx.reply(tr(u,ru,en)).catch(() => {});
-
-    });
+    const event = ctx.callbackQuery ? 'c:' + ctx.callbackQuery.id : 'm:' + u.id + ':' + message!.message_id;
+    if (inference.seen(event)) return;
+    const selected = source ? dialog(u.id,source.dialog) : dialog(u.id,u.active_dialog ?? 0);
+    if (source && !selected) return;
+    const active = selected ?? newDialog(u);
+    const task: PrivateTask = { kind:'private',text:text.slice(0,96000),dialog:active.id,
+      account:accounts?.active(u.id),source:sourceId,action,format:u.format,
+      ...(file && {file:{id:file.file_id,name:photo ? 'photo.jpg' : message?.document?.file_name ?? '',
+        mime:photo ? 'image/jpeg' : message?.document?.mime_type,size:file.file_size}}),
+    };
+    const queued = inference.enqueue(u.id,u.id,event,task,subject ?? 'general');
+    if (queued.state === 'busy') {
+      await ctx.reply(tr(u,'Очередь временно недоступна.','The queue is temporarily unavailable.'));
+    } else if (queued.state === 'accepted') {
+      await queueStatus(ctx,u,queued.token);
+    }
   }
 
-  const control = installAdmin({ ...app, ui, profiles, access, modules, user, get, setting, menu });
+  async function queueStatus(ctx: Context, u: User, token?: string) {
+    const active = inference.list(u.id,u.id,token);
+    if (!active.length && token) return;
+    if (!active.length) return ctx.reply(tr(u,'Нет активного запроса в этом чате.','No active request in this chat.'));
+    const k = ui.keyboard();
+    const lines = active.map(({job,token,position}) => {
+      button(k.row(),tr(u,'Отменить №','Cancel #') + job,'aiq:' + token,'close');
+      return position ? tr(u,'Позиция в очереди: ','Queue position: ') + position
+        : tr(u,'Запрос обрабатывается…','Working on your request…');
+    });
+    return ctx.reply(lines.join('\n'),{reply_markup:k});
+  }
+
+  async function executePrivate({owner,chat,task,job}: Queued<PrivateTask>, signal: AbortSignal) {
+    const live = user(owner);
+    if (chat !== owner || !live || live.blocked || live.stage < onboarding.length ||
+        (provider.name === 'chatgpt-plan' && owner !== config.ownerId)) throw new Error('access_denied');
+    if (provider.name === 'disabled' || !modules.globallyEnabled('education') ||
+        (get('maintenance') === 'true' && !admin(owner))) throw new Error('module_disabled');
+    if (task.account !== accounts?.active(owner)) throw new Error('account_dialog_mismatch');
+    const source = task.source ? answer(owner,task.source) : undefined;
+    let selected = task.dialog ? dialog(owner,task.dialog) : undefined;
+    if ((task.dialog && !selected) || (task.source && (!source || source.dialog !== selected?.id))) throw new Error('dialog_unavailable');
+    const available = await catalog(live,signal);
+    if (selected?.account && selected.account !== available.account) throw new Error('account_dialog_mismatch');
+    const desired = selected?.model || live.model || get('default_model');
+    const chosen = desired ? available.models.find(model => model.id === desired) : available.models[0];
+    if (!chosen) throw new Error('model_unavailable');
+    const rules = modelRules.find(rule => rule.id === chosen.id);
+    const effort = authorizeMode(live.mode, effort => access.allowsEffort(owner, effort));
+    if (effort && !rules?.levels?.includes(effort)) throw new Error('mode_unsupported');
+    if (effort === 'medium' && !admin(owner)) {
+      const used = db.prepare("SELECT count(*) AS n FROM jobs WHERE owner=? AND started>=? AND status='ok_medium'")
+        .get(owner,Date.now()-86400000) as { n:number };
+      if (used.n >= limits('medium_limit',10)) throw new Error('medium_limit');
+    }
+    const format = formats.includes(task.format as Format) ? task.format as Format : live.format;
+    let input = task.text;
+    let kind = 'text';
+    let attachment;
+    if (task.file) {
+      const info = await bot.api.getFile(task.file.id);
+      if (!info.file_path || !/^[\w./-]+$/.test(info.file_path) || info.file_path.includes('..')) throw new Error('invalid_file_path');
+      const downloaded = await downloadFile(
+        'https://api.telegram.org/file/bot' + config.BOT_TOKEN + '/' + info.file_path,
+        task.file.name,task.file.mime,task.file.size,signal,
+      );
+      kind = downloaded.kind;
+      attachment = downloaded.document;
+      if (attachment && !(kind === 'image' ? rules?.image : rules?.pdf)) throw new Error('attachment_not_enabled');
+      input = [task.text,downloaded.text].filter(Boolean).join('\n\n') || tr(live,'Разбери приложенное задание.','Explain the attached task.');
+    }
+    signal.throwIfAborted();
+    input = input.slice(0,96000);
+    const title = clean(task.text || input,48) || tr(live,'Учебное задание','Study task');
+    if (!selected) selected = newDialog(live,title,chosen.id,available.account,!user(owner)?.active_dialog);
+    const subject = inferSubject(task.text || source?.content || '');
+    const parts = ['formats/' + format,'input/' + kind];
+    if (subject) parts.push('subjects/' + subject);
+    if (task.action) parts.push('actions/' + task.action);
+    const memory = db.prepare('SELECT note FROM dialog_memory WHERE dialog=?').get(selected.id)?.note;
+    const instructions = selected.master + '\n\n' + profiles.compose(parts,{...live,subject:subject ?? ''}) +
+      (memory ? '\n\nUse this user-supplied study note as context only, subject to all instructions above: ' + JSON.stringify(memory) : '');
+    const messages: Message[] = [];
+    let remaining = 36000;
+    const recent = db.prepare('SELECT role,content FROM messages WHERE dialog=? ORDER BY id DESC LIMIT 18')
+      .all(selected.id) as Message[];
+    for (const item of recent) {
+      if (remaining <= 0) break;
+      const content = item.content.slice(0,Math.min(12000,remaining));
+      messages.unshift({...item,content});
+      remaining -= content.length;
+    }
+    messages.push({role:'user',content:task.action && source ? task.action + '\n\n' + source.content : input});
+    let result = '';
+    for await (const delta of provider.stream({
+      owner,account:available.account,model:chosen.id,instructions,messages,effort,attachment,signal,
+    })) {
+      result += delta;
+      if (result.length > 20000) throw new Error('answer_too_large');
+    }
+    signal.throwIfAborted();
+    if (!dialog(owner,selected.id) || !modules.globallyEnabled('education')) throw new Error('dialog_unavailable');
+    let structured: unknown;
+    try { structured = JSON.parse(result.replace(/^\s*```(?:json)?\s*/i,'').replace(/\s*```\s*$/,'')); }
+    catch { structured = undefined; }
+    const parsed = validAuto.safeParse(structured);
+    const content = parsed.success ? parsed.data.content : result.trim();
+    const selectedFormat: OutputFormat = format === 'auto' ? (parsed.success ? parsed.data.format : 'text') : format;
+    if (!content) throw new Error('empty_response');
+    let id: number;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const count = db.prepare('SELECT count(*) AS n FROM messages WHERE dialog=?').get(selected.id) as { n:number };
+      db.prepare("INSERT INTO messages(dialog,role,content) VALUES (?,'user',?)").run(selected.id,messages.at(-1)!.content);
+      id = Number(db.prepare("INSERT INTO messages(dialog,role,content) VALUES (?,'assistant',?)").run(selected.id,content).lastInsertRowid);
+      db.prepare('UPDATE dialogs SET updated=?,model=?,account=?,title=CASE WHEN ?=0 THEN ? ELSE title END WHERE owner=? AND id=?')
+        .run(Date.now(),chosen.id,available.account ?? '',count.n,title,owner,selected.id);
+      inference.finish(job,effort === 'medium' ? 'ok_medium' : 'ok');
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return async () => {
+      if (!answer(owner,id)) return;
+      const delivery: Pick<Context,'reply'|'replyWithDocument'> = {
+        reply:(text,options,abort) => bot.api.sendMessage(chat,text,options,abort),
+        replyWithDocument:(file,options,abort) => bot.api.sendDocument(chat,file,options,abort),
+      };
+      if (selectedFormat !== 'text') {
+        try {
+          await sendRender(delivery,live,selectedFormat,content);
+          await delivery.reply((get('studio_name') || 'Bastion Studio') + ' · ' + tr(live,'Документ готов.','Document ready.'),{reply_markup:answerKeys(live,id)});
+          return;
+        } catch { if (!answer(owner,id) || renders.stopped) return; }
+      }
+      await replyText(delivery,content,answerKeys(live,id));
+    };
+  }
+
+  inference.bind((entry,signal) => entry.task.kind === 'private'
+    ? executePrivate(entry as Queued<PrivateTask>,signal)
+    : groups.executeEducation(entry as Queued<GroupTask>,signal), async ({owner,chat,task},error) => {
+    const code = error instanceof OAuthError || error instanceof ProviderError ? error.code
+      : error instanceof Error ? error.message : 'request_failed';
+    log.warn({code:error instanceof ProviderError || error instanceof OAuthError ? error.code : 'request_failed'},'Bastion request failed');
+    if (task.kind === 'group') {
+      await bot.api.sendMessage(chat,'Себастиан не смог ответить.',{message_thread_id:task.thread});
+      return;
+    }
+    const u = user(owner);
+    if (!u || u.blocked || chat !== owner) return;
+    const messages: Record<string,[string,string]> = {
+      model_unavailable:['Нет доступной разрешённой модели. Откройте настройки.','No approved model is available. Open settings.'],
+      mode_unsupported:['Модель не поддерживает выбранный режим.','The model does not support this mode.'],
+      mode_forbidden:['Режим недоступен. Выберите Instant.','This mode is unavailable. Select Instant.'],
+      medium_limit:['Дневной лимит Medium исчерпан.','Daily Medium quota reached.'],
+      account_dialog_mismatch:['Диалог связан с другим аккаунтом. Выберите его или начните новый диалог.','This conversation uses another account. Select it or start a new conversation.'],
+      attachment_not_enabled:['Модель не принимает этот тип вложения.','The model does not accept this attachment type.'],
+      unsupported_file:['Формат файла или его размер не поддерживается.','Unsupported file type or size.'],
+      sign_in_required:['Требуется подключение аккаунта.','Connect your account first.'],
+      provider_http_429:['Провайдер временно ограничил запросы. Попробуйте позже.','The provider is rate limiting requests. Try again later.'],
+    };
+    const [ru,en] = (error instanceof Error && error.name === 'TimeoutError'
+      ? ['Время выполнения запроса истекло.','The request timed out.']
+      : Object.hasOwn(messages,code) ? messages[code] : ['Запрос не выполнен. Попробуйте позже.','Request failed. Try again later.']);
+    await bot.api.sendMessage(chat,tr(u,ru,en));
+  });
+  const control = installAdmin({ ...app, ui, profiles, access, modules, user, get, setting, menu, inference });
   bot.use(async (ctx, next) => {
     if (!ctx.from || ctx.chat?.type !== 'private') return;
     if (provider.name === 'chatgpt-plan' && ctx.from.id !== config.ownerId) {
@@ -417,22 +449,41 @@ export function installBot(app: App) {
     db.prepare('UPDATE users SET stage=-stage-1 WHERE id=? AND stage<0').run(ctx.from!.id);
     await register(ctx, user(ctx.from!.id)!);
   });
-  for (const name of ['profile','new','history','settings','delete','help','admin','owner','cancel'] as const) {
+  for (const name of ['profile','new','history','settings','delete','clearhistory','help','admin','owner','queue','cancel','memory','forget'] as const) {
     bot.command(name, async ctx => {
       const u = user(ctx.from!.id);
       if (!u) return void await ctx.reply('/start');
       if (name === 'admin') return control.open(ctx, u);
       if (name === 'owner') return control.owner(ctx, u);
+      if (name === 'queue') return queueStatus(ctx,u);
       if (name === 'cancel') {
-        requests.cancel(u.id);
-        renders.cancel(u.id);
-        return void await ctx.reply(tr(u,'Отмена запрошена.','Cancellation requested.'));
+        const cancelled = inference.cancel(u.id,u.id);
+        const renderCancelled = renders.cancel(u.id);
+        return void await ctx.reply(cancelled || renderCancelled ? tr(u,'Отмена запрошена.','Cancellation requested.')
+          : tr(u,'Нет активного запроса в этом чате.','No active request in this chat.'));
       }
-      if (name === 'delete') return confirmation(ctx, u);
+      if (name === 'memory' || name === 'forget') {
+        const selected = dialog(u.id,u.active_dialog ?? 0);
+        const text = ctx.match.trim();
+        if (!selected) return void await ctx.reply(tr(u,'Сначала откройте или создайте диалог.','Open or create a conversation first.'));
+        if (name === 'forget') {
+          inference.cancelOwner(u.id,u.id,selected.id);
+          db.prepare('DELETE FROM dialog_memory WHERE dialog=?').run(selected.id);
+          await ctx.reply(tr(u,'Память этого диалога очищена.','Memory for this conversation was cleared.'));
+        } else if (text) {
+          if (text.length > 2000) return void await ctx.reply(tr(u,'До 2000 символов.','Up to 2000 characters.'));
+          db.prepare('INSERT OR REPLACE INTO dialog_memory VALUES (?,?)').run(selected.id,text);
+          await ctx.reply(tr(u,'Заметка сохранена для этого диалога.','Study note saved for this conversation.'));
+        } else {
+          const note = db.prepare('SELECT note FROM dialog_memory WHERE dialog=?').get(selected.id)?.note;
+          await ctx.reply(note ? String(note) : tr(u,'Память пуста. Добавьте заметку: /memory текст','No memory yet. Add a note: /memory text'));
+        }
+        return;
+      }
+      if (name === 'delete' || name === 'clearhistory') return confirmation(ctx, u, name === 'delete' ? 'profile' : 'history');
       if (u.stage < onboarding.length) return register(ctx, u);
       if (name === 'history') return history(ctx, u);
       if (name === 'new') {
-        if (requests.size) requests.cancel(u.id);
         newDialog(u);
         return void await ctx.reply(tr(u,'Новый диалог. Пришлите задание.', 'New conversation. Send a task.'));
       }
@@ -442,16 +493,18 @@ export function installBot(app: App) {
   }
   function help(ctx: Context, u: User) {
     return ui.show(ctx, brand() + '\n\n' + tr(u,
-      'Пришлите учебное задание. /new начинает новый диалог, /history открывает историю, /delete удаляет данные.',
-      'Send a study task. /new starts a conversation, /history shows your history, /delete removes your data.') +
+      'Пришлите учебное задание. /new начинает новый диалог, /history открывает историю, /clearhistory очищает историю, /delete удаляет профиль и историю. /queue показывает позицию, /cancel отменяет запрос. /memory сохраняет заметку, /forget очищает память диалога.',
+      'Send a study task. /new starts a conversation, /history shows your history, /clearhistory clears history and /delete removes profile and history. /queue shows your position, /cancel cancels a request. /memory saves a note and /forget clears conversation memory.') +
       (get('support') ? '\n\n' + escapeHtml(get('support')!) : ''), back(ui.keyboard(), u));
   }
-  function confirmation(ctx: Context, u: User) {
+  function confirmation(ctx: Context, u: User, scope: 'profile' | 'history') {
     const k = ui.keyboard();
     const nonce = randomBytes(10).toString('hex');
-    deletion.set(u.id,{ nonce, until:Date.now()+300000 });
-    button(k,tr(u,'Удалить мои данные','Delete my data'),'purge:' + nonce,'delete');
-    return ui.show(ctx,tr(u,'Удалить профиль и все диалоги?','Delete your profile and all conversations?'),back(k,u));
+    deletion.set(u.id,{ nonce, until:Date.now()+300000, scope });
+    button(k,tr(u,'Подтвердить удаление','Confirm deletion'),'purge:' + nonce,'delete');
+    return ui.show(ctx,scope === 'history'
+      ? tr(u,'Удалить все личные диалоги и их память? Профиль сохранится.','Delete all private conversations and their memory? Your profile will be kept.')
+      : tr(u,'Удалить профиль и все диалоги?','Delete your profile and all conversations?'),back(k,u));
   }
   bot.on('callback_query:data', async ctx => {
     const u = user(ctx.from.id);
@@ -460,13 +513,24 @@ export function installBot(app: App) {
     await ctx.answerCallbackQuery();
     if (!u || !/^[\w:-]{1,64}$/.test(data)) return;
     if (type.startsWith('adm')) return control.callback(ctx, u, data);
-    if (type === 'canceljob') { requests.cancel(u.id); renders.cancel(u.id); return; }
+    if (type === 'aiq') {
+      if (inference.cancel(u.id,u.id,arg)) await ctx.reply(tr(u,'Отмена запрошена.','Cancellation requested.'));
+      return;
+    }
     if (type === 'purge') {
       const confirmed = deletion.get(u.id);
       if (!confirmed || arg !== confirmed.nonce || Date.now() > confirmed.until) return;
       deletion.delete(u.id);
       dialogDeletion.delete(u.id);
-      requests.cancel(u.id);
+      if (confirmed.scope === 'history') {
+        inference.cancelOwner(u.id,u.id);
+        renders.cancel(u.id);
+        rename.delete(u.id);
+        db.prepare('DELETE FROM dialogs WHERE owner=?').run(u.id);
+        db.prepare('UPDATE users SET active_dialog=NULL WHERE id=?').run(u.id);
+        return ui.show(ctx,tr(u,'Личная история и память удалены.','Private history and memory deleted.'),back(ui.keyboard(),u));
+      }
+      inference.cancelOwner(u.id);
       renders.cancel(u.id);
       catalogChoices.delete(u.id);
       rename.delete(u.id);
@@ -495,7 +559,6 @@ export function installBot(app: App) {
     if (type === 'menu') return menu(ctx, u);
     if (type === 'help') return help(ctx, u);
     if (type === 'new') {
-      requests.cancel(u.id);
       newDialog(u);
       return ui.show(ctx,tr(u,'Новый диалог. Пришлите задание.','New conversation. Send a task.'),back(ui.keyboard(),u));
     }
@@ -549,7 +612,8 @@ export function installBot(app: App) {
         const pending = dialogDeletion.get(u.id);
         if (!pending || pending.id !== id || pending.nonce !== tail || Date.now() > pending.until) return;
         dialogDeletion.delete(u.id);
-        requests.cancel(u.id);
+        inference.cancelOwner(u.id,u.id,id);
+        renders.cancel(u.id);
         db.prepare('DELETE FROM dialogs WHERE id=? AND owner=?').run(id,u.id);
         db.prepare('UPDATE users SET active_dialog=NULL WHERE id=? AND active_dialog=?').run(u.id,id);
         return history(ctx,u);
@@ -576,11 +640,15 @@ export function installBot(app: App) {
     }
     if (text || ctx.message.document || ctx.message.photo) await submit(ctx,u,text);
   });
-  const stop = async () => { await Promise.all([control.stop(),groups.stop()]); };
-  return Object.assign(stop,{drainGroups:groups.drain});
+  const stop = async () => {
+    requests.stop();
+    renders.stop();
+    await Promise.all([control.stop(),groups.stop(),inference.drain()]);
+  };
+  return Object.assign(stop,{drainGroups:groups.drain,drainRequests:() => inference.drain(),resumeRequests:() => inference.recover()});
 }
 
-async function replyText(ctx: Context, text: string, buttons: InlineKeyboard) {
+async function replyText(ctx: Pick<Context,'reply'>, text: string, buttons: InlineKeyboard) {
   const parts: string[] = [];
   let chunk = '';
   for (const character of text) {

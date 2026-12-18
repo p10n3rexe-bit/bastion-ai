@@ -12,10 +12,11 @@ import { modules as moduleNames, normalize, type Module, type ModuleManager } fr
 import { rpActions, safeRpTemplate } from '../modules/rp.js';
 import { isPermission, permissions, type Access, type Permission } from '../security/access.js';
 import { botDisplayName, type UI } from '../bot/ui.js';
+import type { InferenceQueue } from '../services/queue/inference.js';
 import type { App, User } from '../bot/bot.js';
 
 type Dependencies = App & {
-  ui: UI; profiles: Prompts; access: Access; modules: ModuleManager;
+  ui: UI; profiles: Prompts; access: Access; inference: InferenceQueue; modules: ModuleManager;
   user: (id: number) => User | undefined; get: (name: string) => string | undefined;
   setting: (name: string,value: string) => unknown;
   menu: (ctx: Context,u: User) => Promise<void>;
@@ -41,11 +42,35 @@ const settingPermission = (key: string): Permission =>
     : key === 'daily_limit' ? 'settings' : 'looks';
 
 export function installAdmin(app: Dependencies) {
-  const { db, ui, provider, get, setting, access, modules, user, profiles, accounts, requests, renders, log, config } = app;
+  const { db, ui, provider, get, setting, access, modules, user, profiles, accounts, requests, renders, log, config, inference } = app;
   const states = new Map<number, State>();
   let broadcasting = false;
   const shutdown = new AbortController();
   let delivery: Promise<void> | undefined;
+  let cpu = process.cpuUsage(), sampledAt = process.hrtime.bigint();
+  function queueStatus() {
+    const metrics = inference.metrics();
+    const now = process.hrtime.bigint();
+    const diff = process.cpuUsage(cpu);
+    const interval = Number(now-sampledAt)/1000;
+    cpu = process.cpuUsage();
+    sampledAt = now;
+    const duration = (ms: unknown) => ms == null ? '—' : (Number(ms)/1000).toFixed(2) + ' с';
+    const account = accounts?.list(config.ownerId).find(item => item.active);
+    const state = provider.name === 'disabled' ? 'выключен'
+      : provider.name === 'chatgpt-plan' ? (account?.state === 'ready' ? 'аккаунт подключён' : 'требуется авторизация')
+      : provider.name;
+    return [
+      'Активные задачи: ' + requests.running + '/' + requests.limit,
+      'Ожидают: ' + requests.pending + ' · Рендеринг: ' + renders.running + '/' + renders.limit + ' · ждут: ' + renders.pending,
+      'Среднее время ответа: ' + duration(metrics?.response),
+      'Среднее время ожидания: ' + duration(metrics?.waiting),
+      'За сутки — успешные: ' + metrics?.successful + ' · неудачные: ' + metrics?.failed,
+      'RAM процесса: ' + (process.memoryUsage.rss()/1048576).toFixed(1) + ' МиБ',
+      'CPU процесса: ' + (interval > 0 ? ((diff.user+diff.system)/interval*100).toFixed(1) : '0.0') + '%',
+      'Провайдер: ' + state + (inference.status() ? ' · ' + inference.status() : ''),
+    ].map(clean).join('\n');
+  }
   const mark = (id: number, action: string, resource?: string, text?: string) =>
     states.set(id, { action, resource, text, expires: Date.now() + 15 * 60 * 1000 });
   const button = (keys: InlineKeyboard,label: string,data: string,icon?: string) =>
@@ -256,7 +281,7 @@ export function installAdmin(app: Dependencies) {
             access.setPermission(u.id,id,detail,flag === '1')) {
           if (detail === 'high' && flag === '0') {
             db.prepare("UPDATE users SET mode='instant' WHERE id=? AND mode='high'").run(id);
-            requests.cancel(id);
+            inference.cancelOwner(id);
           }
           audit(u.id,'permission_' + detail + '_' + flag + '_user_' + id);
         }
@@ -269,7 +294,7 @@ export function installAdmin(app: Dependencies) {
       case 'block':
         if (selected && access.mayManage(u.id,id)) {
           db.prepare('UPDATE users SET blocked=? WHERE id=?').run(Number(!selected.blocked),id);
-          requests.cancel(id);
+          inference.cancelOwner(id);
           audit(u.id,'user_block');
         }
         return showUser(ctx,u,id);
@@ -286,7 +311,7 @@ export function installAdmin(app: Dependencies) {
         states.delete(u.id);
         if ((detail === '0' || detail === '1') && access.setAdmin(u.id,id,detail === '1')) {
           states.delete(id);
-          requests.cancel(id);
+          inference.cancelOwner(id);
           audit(u.id,'user_role_' + detail + '_user_' + id);
         }
         return detail === '1' ? permissionPanel(ctx,id) : showUser(ctx,u,id);
@@ -305,7 +330,7 @@ export function installAdmin(app: Dependencies) {
         if (!state || state.expires < Date.now() || state.action !== 'remove' || state.resource !== String(id) ||
           !selected || !access.mayManage(u.id,id)) return;
         states.delete(u.id);
-        requests.cancel(id);
+        inference.cancelOwner(id);
         renders.cancel(id);
         db.prepare('DELETE FROM users WHERE id=?').run(id);
         db.prepare('DELETE FROM jobs WHERE owner=?').run(id);
@@ -368,14 +393,11 @@ export function installAdmin(app: Dependencies) {
         const period = db.prepare('SELECT count(*) AS n FROM jobs WHERE started>=?');
         const aggregates = db.prepare('SELECT subject,format,count(*) AS n FROM jobs WHERE started>=? GROUP BY subject,format ORDER BY n DESC LIMIT 12')
           .all(now - 30 * 86400000);
-        const outcomes = db.prepare("SELECT avg(elapsed) AS ms,sum(status='failed') AS failed FROM jobs WHERE started>=?").get(now - 30 * 86400000);
         return view(ctx,'Статистика',[
           'Пользователи ' + stats?.total + ' · Активные за сутки ' + (stats?.active ?? 0),
           'Запросы (сутки / неделя / месяц) ' + [1,7,30].map(days => period.get(now - days * 86400000)?.n).join(' / '),
-          'Среднее ' + Math.round(Number(outcomes?.ms ?? 0)) + ' мс · Ошибки ' + (outcomes?.failed ?? 0),
-          'Очередь: ' + requests.size + ' · Рендеринг: ' + renders.size,
           ...aggregates.map(item => item.subject + ' / ' + item.format + ': ' + item.n),
-        ].map(clean).join('\n'));
+        ].map(clean).join('\n') + '\n\n' + queueStatus());
       }
       case 'errors': {
         const rows = db.prepare("SELECT status,count(*) AS n FROM jobs WHERE status IN ('failed','cancelled','interrupted') GROUP BY status").all();
@@ -412,9 +434,11 @@ export function installAdmin(app: Dependencies) {
       case 'connections': return connections(ctx,u);
       case 'probe':
         try {
+          inference.assertProviderReady();
           const models = await provider.catalog(u.id,accounts?.active(u.id));
           return view(ctx,'Каталог доступен',models.slice(0,18).map(model => clean(model.label.slice(0,100) + ' · ' + model.id.slice(0,100))).join('\n'));
         } catch (error) {
+          inference.noteProviderError(error);
           const code = error instanceof OAuthError || error instanceof ProviderError ? error.code : 'catalog_unavailable';
           const hint = code === 'sign_in_required' || code === 'provider_http_401'
             ? 'Выберите подключение или повторите авторизацию.'
@@ -443,18 +467,28 @@ export function installAdmin(app: Dependencies) {
         const state = states.get(u.id);
         if (!accounts || state?.action !== 'disconnect' || state.resource !== arg || state.expires < Date.now()) return;
         states.delete(u.id);
-        requests.cancel(u.id);
+        inference.cancelOwner(u.id);
         const revoked = await accounts.disconnect(u.id,arg).catch(() => false);
         return view(ctx,'Аккаунт отключён',revoked ? 'Отзыв подтверждён.' : 'Проверьте отзыв в ChatGPT Settings.');
       }
       case 'queue': {
         const jobs = db.prepare("SELECT owner,status,id FROM jobs WHERE status IN ('queued','running') ORDER BY id LIMIT 15").all();
-        for (const job of jobs) button(keyboard.row(),'Отменить №' + job.id,'adm:kill:' + job.owner,'close');
-        return view(ctx,'Очередь','Запросы ' + requests.size + ' · Рендеры ' + renders.size,keyboard);
+        for (const job of jobs) {
+          if (root(u.id) || access.mayManage(u.id,Number(job.owner))) button(keyboard.row(),'Отменить №' + job.id,'adm:kill:' + job.id,'close');
+        }
+        if (root(u.id)) button(keyboard.row(),'Изменить лимит ИИ','adm:queuelimit');
+        return view(ctx,'Очередь',queueStatus(),keyboard);
       }
-      case 'kill':
-        if (selected && access.mayManage(u.id,id)) { requests.cancel(id); renders.cancel(id); }
+      case 'queuelimit':
+        mark(u.id,'queuelimit');
+        return view(ctx,'Параллельность ИИ','Пришлите число от 1 до 5. Текущее значение: ' + requests.limit);
+      case 'kill': {
+        const job = db.prepare(`SELECT j.owner FROM jobs j JOIN ai_requests r ON r.job=j.id
+          WHERE j.id=? AND j.status IN ('queued','running') AND r.payload IS NOT NULL`).get(id);
+        if (!job || (!root(u.id) && !access.mayManage(u.id,Number(job.owner)))) return view(ctx,'Запрос недоступен');
+        inference.cancelJob(id);
         return view(ctx,'Отмена запрошена');
+      }
       case 'maint':
         button(keyboard,get('maintenance') === 'true' ? 'Возобновить приём' : 'Приостановить приём','adm:toggle:maintenance');
         return view(ctx,'Обслуживание','',keyboard);
@@ -504,6 +538,15 @@ export function installAdmin(app: Dependencies) {
     }
     const text = (ctx.message?.text ?? ctx.message?.caption ?? '').trim();
     if (text.startsWith('/')) return false;
+    if (state.action === 'queuelimit') {
+      if (!/^[1-5]$/.test(text)) { await ctx.reply('Укажите целое число от 1 до 5.'); return true; }
+      states.delete(u.id);
+      setting('ai_concurrency',text);
+      requests.setLimit(Number(text));
+      audit(u.id,'ai_concurrency_changed');
+      await view(ctx,'Параллельность сохранена',queueStatus());
+      return true;
+    }
     if (state.action === 'groupsecurity') {
       try { modules.setSecurityDefaults(JSON.parse(text)); }
       catch { await ctx.reply('JSON не соответствует формату групповых настроек безопасности.'); return true; }

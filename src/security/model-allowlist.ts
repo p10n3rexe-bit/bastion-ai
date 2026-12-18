@@ -29,8 +29,8 @@ export class RestrictedProvider implements AIProvider {
       return [validated.id, validated];
     }));
   }
-  async catalog(owner: number, account?: string): Promise<Model[]> {
-    const models = await this.delegate.catalog(owner, account);
+  async catalog(owner: number, account?: string, signal?: AbortSignal): Promise<Model[]> {
+    const models = await this.delegate.catalog(owner, account, signal);
     return models.flatMap(model => {
       const allowed = this.models.get(model.id);
       if (!allowed || (blocked.test(model.label) && !allowed.label)) return [];

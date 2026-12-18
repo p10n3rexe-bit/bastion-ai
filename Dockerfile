@@ -26,7 +26,7 @@ COPY scripts/entrypoint.sh /usr/local/bin/bastion-entrypoint
 RUN chmod -R a+rX /opt/bastion/web /opt/bastion/assets/icons \
     && chmod 755 /usr/local/bin/bastion-entrypoint
 ENV NODE_ENV=production DATABASE_PATH=/app/data/bot.sqlite \
-    CHROMIUM_PATH=/usr/bin/chromium-headless-shell MAX_CONCURRENT_REQUESTS=2 MAX_CONCURRENT_RENDERS=1 \
+    CHROMIUM_PATH=/usr/bin/chromium-headless-shell MAX_CONCURRENT_RENDERS=1 \
     NODE_OPTIONS=--max-old-space-size=512 BASTION_HEARTBEAT=/tmp/bastion-heartbeat
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=75s CMD ["node","scripts/healthcheck.mjs"]

@@ -20,14 +20,14 @@ if (!config.BOT_TOKEN) throw new Error('Set BOT_TOKEN before starting Telegram p
 const log = pino({ level: config.LOG_LEVEL });
 const vault = config.PLAN_USAGE_ENABLED ? new Vault(config.ENCRYPTION_KEY) : undefined;
 const modelRules = modelAllowlist(config.MODEL_ALLOWLIST_JSON, 'chatgpt-plan');
-const lock = vault ? lockPlanRuntime(config.DATABASE_PATH) : undefined;
+const lock = config.DATABASE_PATH === ':memory:' ? undefined : lockPlanRuntime(config.DATABASE_PATH);
 const db = openStore(config.DATABASE_PATH);
 const accounts = vault ? new Accounts(db, vault) : undefined;
 const upstream = accounts ? new ChatGPTPlanProvider(accounts, config.ownerId) : new DisabledProvider();
 const access = new Access(db, config.ownerId);
 const provider = new RestrictedProvider(upstream, modelRules, (id, effort) => access.allowsEffort(id, effort));
 const rendering = new Renderer(config.CHROMIUM_PATH);
-const requests = new WorkQueue(config.MAX_CONCURRENT_REQUESTS);
+const requests = new WorkQueue(config.AI_MAX_CONCURRENT_TASKS, Infinity);
 const renders = new WorkQueue(config.MAX_CONCURRENT_RENDERS);
 const bot = new Bot(config.BOT_TOKEN, { client: { timeoutSeconds: 30 } });
 bot.api.config.use(async (previous,method,payload,signal) => {
@@ -66,7 +66,10 @@ try {
   await bot.start({
     timeout: 20,
     allowed_updates: ['message','callback_query'],
-    onStart: () => log.info({ provider: provider.name }, 'Bastion Core started'),
+    onStart: () => {
+      stopControl.resumeRequests();
+      log.info({ provider: provider.name }, 'Bastion Core started');
+    },
   });
 } catch {
   log.error('Telegram polling failed');

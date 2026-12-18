@@ -7,7 +7,7 @@ const env = z.object({
   MODEL_ALLOWLIST_JSON: z.string().trim().default('[]').transform(value => value || '[]'),
   ENCRYPTION_KEY: z.string().default(''),
   DATABASE_PATH: z.string().default('./data/bot.sqlite'),
-  MAX_CONCURRENT_REQUESTS: z.coerce.number().int().min(1).max(10).default(3),
+  AI_MAX_CONCURRENT_TASKS: z.coerce.number().int().min(1).max(5).default(5),
   MAX_CONCURRENT_RENDERS: z.coerce.number().int().min(1).max(2).default(1),
   BACKUP_INTERVAL_HOURS: z.coerce.number().int().min(0).max(168).default(24),
   BACKUP_RETENTION: z.coerce.number().int().min(1).max(30).default(7),
