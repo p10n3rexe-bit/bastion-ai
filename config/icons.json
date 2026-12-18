@@ -1,0 +1,282 @@
+{
+  "learning": {
+    "name": "learning",
+    "svg": "assets/icons/learning.svg",
+    "png": "assets/icons/learning.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "ai": {
+    "name": "ai",
+    "svg": "assets/icons/ai.svg",
+    "png": "assets/icons/ai.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "new": {
+    "name": "new",
+    "svg": "assets/icons/new.svg",
+    "png": "assets/icons/new.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "history": {
+    "name": "history",
+    "svg": "assets/icons/history.svg",
+    "png": "assets/icons/history.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "profile": {
+    "name": "profile",
+    "svg": "assets/icons/profile.svg",
+    "png": "assets/icons/profile.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "settings": {
+    "name": "settings",
+    "svg": "assets/icons/settings.svg",
+    "png": "assets/icons/settings.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "text": {
+    "name": "text",
+    "svg": "assets/icons/text.svg",
+    "png": "assets/icons/text.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "photo": {
+    "name": "photo",
+    "svg": "assets/icons/photo.svg",
+    "png": "assets/icons/photo.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "pdf": {
+    "name": "pdf",
+    "svg": "assets/icons/pdf.svg",
+    "png": "assets/icons/pdf.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "presentation": {
+    "name": "presentation",
+    "svg": "assets/icons/presentation.svg",
+    "png": "assets/icons/presentation.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "auto": {
+    "name": "auto",
+    "svg": "assets/icons/auto.svg",
+    "png": "assets/icons/auto.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "model": {
+    "name": "model",
+    "svg": "assets/icons/model.svg",
+    "png": "assets/icons/model.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "speed": {
+    "name": "speed",
+    "svg": "assets/icons/speed.svg",
+    "png": "assets/icons/speed.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "reasoning": {
+    "name": "reasoning",
+    "svg": "assets/icons/reasoning.svg",
+    "png": "assets/icons/reasoning.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "language": {
+    "name": "language",
+    "svg": "assets/icons/language.svg",
+    "png": "assets/icons/language.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "support": {
+    "name": "support",
+    "svg": "assets/icons/support.svg",
+    "png": "assets/icons/support.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "admin": {
+    "name": "admin",
+    "svg": "assets/icons/admin.svg",
+    "png": "assets/icons/admin.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "users": {
+    "name": "users",
+    "svg": "assets/icons/users.svg",
+    "png": "assets/icons/users.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "stats": {
+    "name": "stats",
+    "svg": "assets/icons/stats.svg",
+    "png": "assets/icons/stats.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "prompts": {
+    "name": "prompts",
+    "svg": "assets/icons/prompts.svg",
+    "png": "assets/icons/prompts.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "queue": {
+    "name": "queue",
+    "svg": "assets/icons/queue.svg",
+    "png": "assets/icons/queue.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "connect": {
+    "name": "connect",
+    "svg": "assets/icons/connect.svg",
+    "png": "assets/icons/connect.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "broadcast": {
+    "name": "broadcast",
+    "svg": "assets/icons/broadcast.svg",
+    "png": "assets/icons/broadcast.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "database": {
+    "name": "database",
+    "svg": "assets/icons/database.svg",
+    "png": "assets/icons/database.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "backup": {
+    "name": "backup",
+    "svg": "assets/icons/backup.svg",
+    "png": "assets/icons/backup.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "confirm": {
+    "name": "confirm",
+    "svg": "assets/icons/confirm.svg",
+    "png": "assets/icons/confirm.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "error": {
+    "name": "error",
+    "svg": "assets/icons/error.svg",
+    "png": "assets/icons/error.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "processing": {
+    "name": "processing",
+    "svg": "assets/icons/processing.svg",
+    "png": "assets/icons/processing.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "back": {
+    "name": "back",
+    "svg": "assets/icons/back.svg",
+    "png": "assets/icons/back.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "close": {
+    "name": "close",
+    "svg": "assets/icons/close.svg",
+    "png": "assets/icons/close.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "delete": {
+    "name": "delete",
+    "svg": "assets/icons/delete.svg",
+    "png": "assets/icons/delete.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "edit": {
+    "name": "edit",
+    "svg": "assets/icons/edit.svg",
+    "png": "assets/icons/edit.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "math": {
+    "name": "math",
+    "svg": "assets/icons/math.svg",
+    "png": "assets/icons/math.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "physics": {
+    "name": "physics",
+    "svg": "assets/icons/physics.svg",
+    "png": "assets/icons/physics.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "chemistry": {
+    "name": "chemistry",
+    "svg": "assets/icons/chemistry.svg",
+    "png": "assets/icons/chemistry.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "literature": {
+    "name": "literature",
+    "svg": "assets/icons/literature.svg",
+    "png": "assets/icons/literature.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "subject_history": {
+    "name": "subject_history",
+    "svg": "assets/icons/subject_history.svg",
+    "png": "assets/icons/subject_history.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "geography": {
+    "name": "geography",
+    "svg": "assets/icons/geography.svg",
+    "png": "assets/icons/geography.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "informatics": {
+    "name": "informatics",
+    "svg": "assets/icons/informatics.svg",
+    "png": "assets/icons/informatics.png",
+    "id": null,
+    "fallback": "◇"
+  },
+  "languages": {
+    "name": "languages",
+    "svg": "assets/icons/languages.svg",
+    "png": "assets/icons/languages.png",
+    "id": null,
+    "fallback": "◇"
+  }
+}

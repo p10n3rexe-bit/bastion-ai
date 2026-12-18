@@ -1,0 +1,55 @@
+name: BASTION checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run build:web
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - run: npm run icons:check
+      - run: node dist/smoke.js
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: call setup.bat
+        shell: cmd
+      - run: call test.bat
+        shell: cmd
+  docker:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { memory: '512m', bytes: '536870912' }
+          - { memory: '1g', bytes: '1073741824' }
+          - { memory: '2g', bytes: '2147483648' }
+          - { memory: '4g', bytes: '4294967296' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t bastion-ai:ci .
+      - run: docker run --rm --memory ${{ matrix.memory }} --memory-swap ${{ matrix.memory }} --cpus 1.25 --env BASTION_EXPECT_MEMORY=${{ matrix.bytes }} bastion-ai:ci node dist/smoke.js

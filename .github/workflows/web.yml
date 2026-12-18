@@ -1,0 +1,42 @@
+name: BASTION WEB checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:web
+      - run: npm run test:web
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:web:browser
+  web-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -f web/Dockerfile -t bastion-web:ci .
+      - name: Web container smoke with 128 MiB
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid=$(docker run --rm -d --memory=128m --memory-swap=128m -p 127.0.0.1::3000 bastion-web:ci)
+          trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          addr=$(docker port "$cid" 3000/tcp)
+          curl -fsS --retry 8 --retry-connrefused "http://$addr/healthz"
+          status=$(curl -s -o /dev/null -w '%{http_code}' "http://$addr/auth/openai/start")
+          test "$status" = 503
+          test "$(docker exec "$cid" id -u)" != 0
+          docker exec "$cid" node -e 'const fs=require("node:fs");let n;try{n=fs.readFileSync("/sys/fs/cgroup/memory.max","utf8")}catch{n=fs.readFileSync("/sys/fs/cgroup/memory/memory.limit_in_bytes","utf8")}if(n.trim()!=="134217728")process.exit(1)'

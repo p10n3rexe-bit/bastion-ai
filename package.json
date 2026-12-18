@@ -1,0 +1,51 @@
+{
+  "name": "bastion-ai",
+  "version": "0.1.0-alpha",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env dist/index.js",
+    "test": "vitest run",
+    "backup": "node --env-file-if-exists=.env dist/database/backup-cli.js",
+    "icons": "node scripts/icons.mjs",
+    "plan": "node --env-file-if-exists=.env dist/providers/plan-cli.js",
+    "icons:check": "node scripts/check-icons.mjs",
+    "test:docker": "node scripts/docker-matrix.mjs",
+    "build:web": "tsc -p web/tsconfig.json",
+    "start:web": "node --env-file-if-exists=web/.env web/dist/index.js",
+    "test:web": "vitest run web/tests",
+    "start:stack": "node --env-file-if-exists=.env scripts/start-stack.mjs",
+    "test:web:browser": "node web/tests/browser.check.mjs",
+    "lint": "eslint .",
+    "check:publication": "node scripts/check-publication.mjs"
+  },
+  "dependencies": {
+    "grammy": "^1.42.0",
+    "jose": "^6.0.0",
+    "katex": "^0.19.1",
+    "markdown-it": "^14.1.0",
+    "pino": "^10.0.0",
+    "playwright": "^1.55.0",
+    "pptxgenjs": "^4.0.0",
+    "saxes": "^6.0.0",
+    "yauzl": "^3.4.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.0",
+    "@types/markdown-it": "^14.1.0",
+    "@types/node": "^22.0.0",
+    "@types/yauzl": "^3.4.0",
+    "@typescript-eslint/parser": "^8.76.0",
+    "eslint": "^10.17.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.0.0"
+  },
+  "overrides": {
+    "image-size": "2.4.0"
+  }
+}
