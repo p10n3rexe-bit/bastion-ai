@@ -13,6 +13,7 @@ import { rpActions, safeRpTemplate } from '../modules/rp.js';
 import { isPermission, permissions, type Access, type Permission } from '../security/access.js';
 import { botDisplayName, type UI } from '../bot/ui.js';
 import type { InferenceQueue } from '../services/queue/inference.js';
+import { browserActions, browserControl } from './browser.js';
 import type { App, User } from '../bot/bot.js';
 
 type Dependencies = App & {
@@ -44,10 +45,12 @@ const settingPermission = (key: string): Permission =>
 export function installAdmin(app: Dependencies) {
   const { db, ui, provider, get, setting, access, modules, user, profiles, accounts, requests, renders, log, config, inference } = app;
   const states = new Map<number, State>();
+  const browser = browserControl(config.ownerId);
   let broadcasting = false;
   const shutdown = new AbortController();
   let delivery: Promise<void> | undefined;
   let signIn: Promise<void> | undefined;
+  const browserOperations = new Set<Promise<void>>();
   let cpu = process.cpuUsage(), sampledAt = process.hrtime.bigint();
   function queueStatus() {
     const metrics = inference.metrics();
@@ -113,6 +116,7 @@ export function installAdmin(app: Dependencies) {
     }
     if (root(u.id)) {
       if (ownerEdition) {
+        button(k.row(),'Bastion Browser','adm:browser','connect');
         button(k.row(),'Администраторы и разрешения','adm:manager','users');
         button(k.row(),'Модули и глобальные RP-шаблоны','adm:modules','settings');
         button(k.row(),'Системный журнал','adm:audit','history');
@@ -203,6 +207,67 @@ export function installAdmin(app: Dependencies) {
     return view(ctx,'Подключения',body,k);
   }
 
+  async function browserPanel(ctx: Context, u: User, action?: string, nonce?: string) {
+    if (!root(u.id) || ctx.chat?.type !== 'private' || ctx.chat.id !== config.ownerId || shutdown.signal.aborted) return;
+    if (!browser) return view(ctx,'Bastion Browser','Удалённый браузер выключен. Для включения нужны Docker stack и доверенный HTTPS-прокси.');
+    const k = keys();
+    for (const [label,id] of [
+      ['Запустить браузер','start'],['Открыть ChatGPT','open'],['Открыть удалённый экран','pair'],
+      ['Проверить состояние браузера','status'],['Остановить браузер','stop'],['Завершить сессию','end'],
+      ['Удалить профиль браузера','confirm'],
+    ]) button(k.row(),label,'adm:browser:' + id,'connect');
+    if (!action) return view(ctx,'Bastion Browser','Ручная работа в браузере для OWNER.',k);
+    if (action === 'confirm') {
+      const confirmation = randomUUID();
+      mark(u.id,'browser-remove',confirmation);
+      const confirmKeys = keys();
+      button(confirmKeys,'Подтвердить удаление профиля','adm:browser:remove:' + confirmation,'delete');
+      return view(ctx,'Удалить браузерный профиль?','Сохранённые в браузере сеансы входа будут удалены.',confirmKeys);
+    }
+    if (action === 'remove') {
+      const state = states.get(u.id);
+      if (state?.action !== 'browser-remove' || state.resource !== nonce || state.expires < Date.now()) return;
+      states.delete(u.id);
+    }
+    if (!browserActions.includes(action as typeof browserActions[number])) return;
+    if (browserOperations.size >= 3) return view(ctx,'Bastion Browser','Подождите завершения текущей операции.',k);
+    const operation = (async () => {
+      try {
+        const result = await browser(action as typeof browserActions[number],shutdown.signal);
+        if (shutdown.signal.aborted) return;
+        audit(u.id,'browser_' + action);
+        if (action === 'pair' && result.url && /^https:\/\/[a-z0-9.:-]+\/owner\/browser$/i.test(result.url) && /^\d{10}$/.test(result.code ?? '')) {
+          await ctx.reply('Код для удалённого экрана действует две минуты: <code>' + clean(result.code!) + '</code>',{
+            parse_mode:'HTML',link_preview_options:{is_disabled:true},
+            reply_markup:k.row().url('Открыть HTTPS-экран',result.url),
+          });
+          return;
+        }
+        if (action === 'status') {
+          const flag = (value: boolean | undefined) => value ? 'да' : 'нет';
+          const mib = (bytes: number | null | undefined) => bytes == null ? '—' : Math.round(bytes/1048576) + ' МиБ';
+          return view(ctx,'Bastion Browser',[
+            'Chromium: ' + flag(result.chromium),'Экран Xvfb: ' + flag(result.display),
+            'WebSocket: ' + flag(result.bridge) + ' · подключённый экран: ' + flag(result.viewer),
+            'Профиль: ' + flag(result.profile) + ' · свободно на томе: ' + mib(result.storage),
+            'RAM контейнера: ' + mib(result.memory) + ' · Chromium RSS: ' + mib(result.chromiumRssKiB == null ? null : result.chromiumRssKiB*1024),
+            'CPU контейнера: ' + (result.cpuPercent == null ? '—' : result.cpuPercent + '% одного ядра'),
+          ].map(clean).join('\n'),k);
+        }
+        const message:Record<string,string> = {
+          start:'Браузер запущен.',open:'ChatGPT открыт в удалённом браузере.',
+          stop:'Браузер остановлен.',end:'Сессия закрыта.',remove:'Профиль удалён.',
+        };
+        return view(ctx,'Bastion Browser',message[action] ?? 'Операция завершена.',k);
+      } catch (error) {
+        if (shutdown.signal.aborted) return;
+        return view(ctx,'Bastion Browser',error instanceof Error && error.message === 'browser_not_started'
+          ? 'Сначала запустите браузер.' : 'Браузер недоступен. Проверьте конфигурацию и состояние контейнера.',k);
+      }
+    })().catch(() => {}).finally(() => browserOperations.delete(operation));
+    browserOperations.add(operation);
+  }
+
   async function beginPlanSignIn(ctx: Context, u: User) {
     if (!root(u.id) || ctx.chat?.type !== 'private' || ctx.chat.id !== config.ownerId ||
         !accounts || provider.name !== 'chatgpt-plan' || !config.PLAN_LOCAL_SIGNIN_ENABLED || shutdown.signal.aborted) return;
@@ -279,6 +344,7 @@ export function installAdmin(app: Dependencies) {
     const keyboard = keys();
     switch (action) {
       case 'owner': return owner(ctx,u);
+      case 'browser': return browserPanel(ctx,u,arg,detail);
       case 'audit': {
         const events = db.prepare(`SELECT time,actor,action,NULL AS chat FROM audit
           UNION ALL SELECT at,actor,action,chat FROM group_log
@@ -683,6 +749,6 @@ export function installAdmin(app: Dependencies) {
   }
   return { open, owner, callback, input, stop: async () => {
     shutdown.abort();
-    await Promise.allSettled([delivery,signIn]);
+    await Promise.allSettled([delivery,signIn,...browserOperations]);
   } };
 }

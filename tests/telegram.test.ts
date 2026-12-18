@@ -79,9 +79,11 @@ it('registers and isolates Telegram conversations and rejects forged commands an
     await callback(2,'a:retry:' + secret.id);
     await callback(2,'del:' + first.id);
     await callback(2,'adm:role:2');
+    await callback(2,'adm:browser:start');
     await callback(2,'mode:high');
     await message(1,'/owner');
     expect(JSON.stringify(calls.at(-1)?.payload)).toContain('BASTION CONTROL OWNER EDITION');
+    expect(JSON.stringify(calls.at(-1)?.payload)).toContain('adm:browser');
     await callback(1,'adm:roleq:2:1');
     const roleConfirm = JSON.stringify(calls.at(-1)?.payload).match(/adm:role:2:1:[a-f0-9]+/)?.[0];
     expect(roleConfirm).toBeTruthy();

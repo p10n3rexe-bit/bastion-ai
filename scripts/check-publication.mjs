@@ -8,7 +8,7 @@ const keep = file => file === 'data/.gitkeep' || /^(?:(?:\.github\/workflows\/[a
 function forbidden(file) {
   const basename = file.split('/').at(-1).toLowerCase();
   if (file === '.env.example' || file === 'web/.env.example') return false;
-  return !keep(file) || /(^|\/)(?:data|uploads|downloads|backup[s]?|scratch|node_modules|dist|\.auth|\.aws|\.codex|\.cache)\//i.test(file) && file !== 'data/.gitkeep' ||
+  return !keep(file) || /(^|\/)(?:data|uploads|downloads|backup[s]?|scratch|node_modules|dist|\.auth|\.aws|\.codex|\.cache|\.browser|\.bastion-browser)\//i.test(file) && file !== 'data/.gitkeep' ||
     /^\.env(?:$|\.)/.test(basename) ||
     /(?:\.(?:sqlite[\d]*|db)(?:$|-)|\.(?:pem|key|p12|pfx|session|zip|tgz|bak|backup|log)(?:$|\.))/.test(basename) ||
     /^(?:credentials|secrets|cookies|storage-state)\.json$/.test(basename);

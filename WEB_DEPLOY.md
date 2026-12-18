@@ -14,3 +14,7 @@
 [Приватные репозитории Bothost](https://bothost.ru/docs/git-repository-access) · [Собственный Dockerfile](https://bothost.ru/docs/custom-dockerfile) · [Переменные окружения](https://bothost.ru/docs/environment-variables) · [Хранение базы](https://bothost.ru/docs/database-storage)
 
 Запуск CI на GitHub собирает и тестирует образ, но не выкладывает сайт. При ручном подключении Bothost ограничьте доступ чтением репозитория BASTION AI. [Проверка приватности и релизов](GITHUB_SETUP.md)
+
+## Bastion Browser
+
+Настройка OWNER-only экрана на `https://flashiq.bothost.tech/owner/browser`, требования к HTTPS/WSS и профиль описаны в [инструкции Bastion Browser](BASTION_BROWSER.md).

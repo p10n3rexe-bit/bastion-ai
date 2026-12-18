@@ -13,6 +13,10 @@
 !web/Dockerfile
 !scripts/start-stack.mjs
 !scripts/healthcheck.mjs
+!scripts/start-browser-gateway.mjs
+!scripts/browser-gateway.mjs
+!scripts/browser-runtime.mjs
+!scripts/browser-smoke.mjs
 
 # Apply the deny rules after the allowlist above.
 **/.env
@@ -38,3 +42,4 @@
 **/uploads/**
 **/backups/**
 **/downloads/**
+**/.bastion-browser/**

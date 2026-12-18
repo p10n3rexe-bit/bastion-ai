@@ -57,3 +57,7 @@ Bothost публикует для Pro 4 vCPU, 2 ГБ RAM и 15 ГБ SSD. Док�
 Для публичного сайта готов отдельный web/Dockerfile. При одном выделенном экземпляре можно использовать корневой Dockerfile и переменную BASTION_RUN_MODE=stack. Сайт слушает PORT на 0.0.0.0, проверяется через /healthz, не требует GPT и не меняет содержимое /app/data. Подключение приватного репозитория, субдомена, HTTPS, обновления и откат описаны в [WEB_DEPLOY.md](WEB_DEPLOY.md).
 
 Перед установкой на Bothost проверьте URL и согласованную видимость репозитория, SHA проверенного релиза и права доступа к нему. Корневой Docker healthcheck проверяет heartbeat бота в обычном режиме и /healthz сайта в режиме stack. Проверка сайта в stack не подтверждает работу Telegram или GPT. Не подключайте автодеплой без отдельного разрешения. [GitHub и релизные ветки](GITHUB_SETUP.md)
+
+## Bastion Browser
+
+Настройка OWNER-only экрана на `https://flashiq.bothost.tech/owner/browser`, требования к HTTPS/WSS и профиль описаны в [инструкции Bastion Browser](BASTION_BROWSER.md).
